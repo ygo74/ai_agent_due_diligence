@@ -1,0 +1,49 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "maf-due-diligence-agent"
+version = "0.1.0"
+description = "Containerized Microsoft Agent Framework service with OpenAI Responses, MCP, A2A, and AG-UI endpoints."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "agent-framework-core==1.26.0",
+  "agent-framework-openai==1.18.2",
+  "agent-framework-ag-ui==1.8.1",
+  "agent-framework-a2a==1.0.0b261112",
+  "agent-framework-hosting==1.0.0a261106",
+  "agent-framework-hosting-a2a==1.0.0a261106",
+  "agent-framework-hosting-mcp==1.0.0a261106",
+  "agent-framework-hosting-responses==1.0.0a261112",
+  "a2a-sdk[http-server]>=1,<2",
+  "fastapi>=0.115,<1",
+  "httpx>=0.28,<1",
+  "mcp>=1.12,<3",
+  "pydantic-settings>=2.7,<3",
+  "PyJWT[crypto]>=2.10,<3",
+  "uvicorn[standard]>=0.34,<1",
+]
+
+[project.optional-dependencies]
+dev = [
+  "httpx>=0.28,<1",
+  "pytest>=8.3,<9",
+  "pytest-asyncio>=0.25,<1",
+  "ruff>=0.9,<1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/maf_due_diligence_agent"]
+
+[tool.pytest.ini_options]
+addopts = "-q"
+asyncio_mode = "auto"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]

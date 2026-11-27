@@ -1,0 +1,12 @@
+services:
+  agent:
+    build: .
+    image: maf-due-diligence-agent:local
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    volumes:
+      - ./AGENTS.md:/app/AGENTS.md:ro
+      - ./WORKFLOW.md:/app/WORKFLOW.md:ro
+    restart: unless-stopped

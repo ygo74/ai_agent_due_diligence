@@ -6,10 +6,10 @@ from .config import Settings
 def main() -> None:
     settings = Settings()
     uvicorn.run(
-        "maf_due_diligence_agent.app:app",
+        "maf_due_diligence_agent.bootstrap.application:create_app",
         host=settings.host,
         port=settings.port,
-        factory=False,
+        factory=True,
     )
 
 

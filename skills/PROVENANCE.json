@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema#",
+  "description": "Provenance record for skills bundled under /skills in this repository. These skills were reused and redistributed from a third-party GitHub repository with the explicit permission of the requesting user, who confirmed they hold the necessary rights/author permission to do so. No license is asserted or invented here beyond that explicit permission -- the upstream repository does not publish a LICENSE file.",
+  "upstream_repository": {
+    "owner": "harryl6798",
+    "name": "vc-diligence-skill",
+    "url": "https://github.com/harryl6798/vc-diligence-skill",
+    "revision": "9978984d26051a1f2fd64f4272a201ba14f80c39",
+    "revision_note": "Full commit SHA pinned at the time of import; this is the exact upstream state the files below were sourced from.",
+    "license_file_present_upstream": false,
+    "reuse_basis": "Explicit author/owner permission confirmed by the requesting user for this exact revision; not an open-source license grant."
+  },
+  "imported_at": "2026-11-27",
+  "skills": [
+    {
+      "name": "vc-diligence",
+      "upstream_path": "skills/vc-diligence/SKILL.md",
+      "upstream_git_blob_sha": "1a0c51003f4f7ebd8b28498d8043ea50f7e9b59b",
+      "local_path": "skills/vc-diligence/SKILL.md",
+      "adaptations": [
+        "Replaced Gemini-style 'activate_skill' tool references with the MAF 'load_skill' tool.",
+        "Replaced web-search/content-fetch references with the google_web_search/web_fetch tool aliases supplied by the parent agent (the upstream file already used these exact names).",
+        "Replaced shell/filesystem instructions (mkdir -p, raw_findings/* file writes) with the initialize_dossier/read_report/write_report/list_reports tools.",
+        "Removed the absolute macOS path reference to '/Users/harrisonluo/.agents/skills/excalidraw-diagram/references/render_excalidraw.py' and all Playwright/Chromium install steps.",
+        "Marked Excalidraw diagram rendering (Phase 13, Phase 16 JSON protocol) and Serper-based image acquisition (Phase 11) as explicitly unavailable in this deployment; the Visual Design Specification is now produced as a text-only artifact instead of a rendered image.",
+        "Removed the generic run_shell_command/curl Serper API call; no arbitrary shell or script runner is provided by this deployment.",
+        "Methodology (research waves, PMF framework, phase structure, questionnaire, conviction scorecard) preserved unchanged in substance."
+      ]
+    },
+    {
+      "name": "architecture-auditor",
+      "upstream_path": "skills/architecture-auditor/SKILL.md",
+      "upstream_git_blob_sha": "bff87d07f5b3978f7b6241b02ce95a2f1323bbad",
+      "local_path": "skills/architecture-auditor/SKILL.md",
+      "adaptations": [
+        "Added an explicit capability note that diagram rendering is unavailable; the Visual Design Specification (VDS) is delivered as text only.",
+        "Replaced raw_findings/* file read/write instructions with read_report/write_report/list_reports.",
+        "Methodology (tech stack audit checklist, architecture patterns, teardown protocol) preserved unchanged in substance."
+      ]
+    },
+    {
+      "name": "tech-brief-orchestrator",
+      "upstream_path": "skills/tech-brief-orchestrator/SKILL.md",
+      "upstream_git_blob_sha": "2d6f8a43ddecef872257ae293a0fb906b048a362",
+      "local_path": "skills/tech-brief-orchestrator/SKILL.md",
+      "adaptations": [
+        "Replaced 'Activate sub-agents' phrasing with the load_skill tool.",
+        "Replaced raw_findings/* file writes with write_report/read_report/list_reports.",
+        "Added a disclaimer that the five referenced technical-pillar specialists produce analyst hypotheses, not verified medical/clinical claims.",
+        "Methodology (mechanics harvesting, specialized teardowns, recursive deepening, master assembly) preserved unchanged in substance."
+      ]
+    },
+    {
+      "name": "causal-probe-specialist",
+      "upstream_path": "skills/causal-probe-specialist/SKILL.md",
+      "upstream_git_blob_sha": "4abdb1ac39f388105a9eb84e8a1610e7dbc6abb2",
+      "local_path": "skills/causal-probe-specialist/SKILL.md",
+      "adaptations": [
+        "Added a global disclaimer that all claims are investment-analysis hypotheses, not verified medical or clinical facts.",
+        "Clarified that no model is actually run or rendered by this skill.",
+        "Methodology (ablation experiment, shortcut-problem framing) preserved unchanged in substance."
+      ]
+    },
+    {
+      "name": "lookout-trajectory-analyst",
+      "upstream_path": "skills/lookout-trajectory-analyst/SKILL.md",
+      "upstream_git_blob_sha": "c0b70614abb1b6fb37075ba09a39c70ac6cc327c",
+      "local_path": "skills/lookout-trajectory-analyst/SKILL.md",
+      "adaptations": [
+        "Added a global disclaimer that all claims are investment-analysis hypotheses, not verified medical or clinical facts.",
+        "Added a prompt to independently verify the cited academic attribution before restating it.",
+        "Methodology (motion-forecasting-to-NLP transfer analogy) preserved unchanged in substance."
+      ]
+    },
+    {
+      "name": "mecha-infrastructure-expert",
+      "upstream_path": "skills/mecha-infrastructure-expert/SKILL.md",
+      "upstream_git_blob_sha": "a627cafe107fd435d65eabf084389058f5cf4b45",
+      "local_path": "skills/mecha-infrastructure-expert/SKILL.md",
+      "adaptations": [
+        "Added a global disclaimer that all claims are investment-analysis hypotheses, not verified medical, clinical, or compliance-certification facts.",
+        "Generalized the fictional 'Mecha' vendor name to 'the vendor' in body prose (frontmatter name and directory name unchanged for skill-identity stability).",
+        "Methodology (inductive bias vs. brute force, footprint/security moat framing) preserved unchanged in substance."
+      ]
+    },
+    {
+      "name": "sae-rad-factory",
+      "upstream_path": "skills/sae-rad-factory/SKILL.md",
+      "upstream_git_blob_sha": "eefb9952ce3941576f2778f3de7546d28bfce752",
+      "local_path": "skills/sae-rad-factory/SKILL.md",
+      "adaptations": [
+        "Added a global disclaimer that all claims are investment-analysis hypotheses, not verified medical or clinical facts.",
+        "Methodology (sparse autoencoder forward pass, automated feature labeling) preserved unchanged in substance."
+      ]
+    },
+    {
+      "name": "superposition-auditor",
+      "upstream_path": "skills/superposition-auditor/SKILL.md",
+      "upstream_git_blob_sha": "976f4d8b6d3dc7f57d25a0b7c2464b41aa04b29f",
+      "local_path": "skills/superposition-auditor/SKILL.md",
+      "adaptations": [
+        "Added a global disclaimer that all claims are investment-analysis hypotheses, not verified medical or clinical facts.",
+        "Methodology (superposition geometry, polysemanticity/clinical-risk framing) preserved unchanged in substance."
+      ]
+    },
+    {
+      "name": "vc-diligence-validator-resource",
+      "upstream_path": "skills/vc-diligence/validate_excalidraw.py",
+      "upstream_git_blob_sha": "e34200f9ca5068a86f6a8f1af9f10860ad109afd",
+      "local_path": "skills/vc-diligence/validate_excalidraw.py",
+      "adaptations": [
+        "Logic unchanged from upstream; only a header docstring was added noting it is bundled as a read-only reference resource and is never executed automatically in this deployment (no script-execution tool is registered).",
+        "Registered as a skill *resource* (readable via read_skill_resource), not as an executable *script*, because this deployment's skills provider disables script discovery entirely (no arbitrary shell/script runner)."
+      ]
+    }
+  ],
+  "not_imported": [
+    "README.md (upstream repository README, not a skill file)",
+    "HOW_TO_USE.md (upstream usage notes, not a skill file)",
+    ".DS_Store (macOS filesystem metadata, not a skill file; never redistributed)"
+  ]
+}

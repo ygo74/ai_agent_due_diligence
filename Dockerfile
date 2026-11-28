@@ -17,9 +17,12 @@ COPY src ./src
 RUN uv sync --frozen --no-dev
 
 COPY AGENTS.md WORKFLOW.md ./
+COPY skills ./skills
 
 RUN useradd --create-home --uid 10001 appuser \
-    && chown -R appuser:appuser /app /opt/venv
+    && mkdir -p /app/data/reports \
+    && chown -R appuser:appuser /app/data/reports
+VOLUME ["/app/data/reports"]
 USER appuser
 
 EXPOSE 8000

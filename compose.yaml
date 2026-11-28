@@ -9,4 +9,9 @@ services:
     volumes:
       - ./AGENTS.md:/app/AGENTS.md:ro
       - ./WORKFLOW.md:/app/WORKFLOW.md:ro
+      - ./skills:/app/skills:ro
+      - reports:/app/data/reports
     restart: unless-stopped
+
+volumes:
+  reports:

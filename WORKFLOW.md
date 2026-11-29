@@ -1,9 +1,10 @@
-# Agent Workflow
+# Banking Supplier Due Diligence Workflow
 
-1. Identify the caller's requested outcome and the evidence currently available.
-2. Ask for missing information when it is necessary to avoid an unsupported conclusion.
-3. Discover the enabled skill metadata and load the relevant skill on demand. Do not request a disabled specialist or execute script resources.
-4. For a diligence report, initialize a new dossier unless the caller supplies an existing authorized dossier ID. Use relative Markdown paths with the report tools, not shell commands or local paths from upstream examples.
-5. Research public facts only through the configured MCP tools, without disclosing confidential inputs. If research or a requested capability is unavailable, explicitly record the limitation.
-6. Separate sourced findings, hypotheses and missing evidence. Write the required Markdown artifacts within quotas, then return the dossier ID and relative report references with a concise summary.
-7. End without performing side effects beyond the requested, authorized report operations.
+1. Establish the supplier/service, bank entity, jurisdictions, data flows, service criticality, assessment date, requested deliverable and evidence available. Ask for missing scope or policy information instead of inventing it. Unresolved applicability remains explicit, not assumed.
+2. Initialize a dossier unless the caller supplies an existing authorized dossier ID. Discover advertised skill metadata; load `bank-diligence` when enabled and its methodology/templates with `read_skill_resource`. If disabled, do not invoke it or claim its methodology was loaded.
+3. Write scoped intake, evidence and applicability registers. Distinguish law, supervisory expectations, standards and bank policy; record document version/status, legal scope and reviewers. Evaluate supplier identity and licensing only insofar as relevant to the provided service.
+4. Use `bank-diligence-orchestrator` when enabled to coordinate reviews. Load `architecture-auditor` and specialist skills only if advertised and relevant. Record unavailable or out-of-scope reviews, rather than simulate expert assurance. No independent sub-agents are created.
+5. Review technology, cyber controls, resilience, data/privacy, financial continuity, contracts and third-party governance proportionately to service criticality. Review AI/model risks if applicable. Gather evidence from conversation and authorized reports; public MCP queries must contain no confidential data or unpublished contextual details. Record unavailable research and unsupported evidence ingestion/testing capabilities.
+6. Separate declarations, corroborated evidence, contradictions and missing evidence. Assess bank/customer impact, inherent risk and control-supported residual risk, otherwise unknown. Escalate critical gaps; a favorable draft recommendation cannot bypass unresolved critical issues or required human reviews.
+7. Persist a draft diligence report, risk register, proposed remediation plan and review handoff through report tools, within quotas. Include sources/dates/limitations, jurisdictional applicability, review coverage, dependencies/concentration/exit, proposed owners and human validation gates. Do not invent owners, deadlines or approval decisions.
+8. Return the dossier ID, relative artifact references, key unresolved risks and next human review steps. No supplier approval/rejection, risk acceptance, contract signature, regulatory notification or other operational action is performed.

@@ -29,6 +29,7 @@ class PublicResearchGateway:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self._connector: MCPStreamableHTTPTool | None = None
+        self._fetch_urls_as_array = False
 
     @property
     def enabled(self) -> bool:
@@ -73,18 +74,28 @@ class PublicResearchGateway:
             }
             if not names.issubset(functions):
                 raise ValueError("Configured research search/fetch tools were not discovered.")
+            fetch_urls_as_array = False
             for name, argument in (
                 (self.settings.research_search_tool, self.settings.research_query_argument),
                 (self.settings.research_fetch_tool, self.settings.research_url_argument),
             ):
                 schema = functions[name].parameters()
                 parameter = schema.get("properties", {}).get(argument, {})
-                if parameter.get("type") != "string":
+                parameter_type = parameter.get("type")
+                is_string = parameter_type == "string"
+                is_string_array = (
+                    parameter_type == "array"
+                    and parameter.get("items", {}).get("type") == "string"
+                )
+                if name == self.settings.research_fetch_tool and is_string_array:
+                    fetch_urls_as_array = True
+                elif not is_string:
                     raise ValueError(
-                        f"Research tool {name} must accept string argument {argument}."
+                        f"Research tool {name} has an unsupported argument {argument}."
                     )
                 if set(schema.get("required", ())) - {argument}:
                     raise ValueError(f"Research tool {name} requires unsupported arguments.")
+            self._fetch_urls_as_array = fetch_urls_as_array
         except BaseException:
             await self.close()
             raise
@@ -94,7 +105,7 @@ class PublicResearchGateway:
         if connector is not None:
             await connector.__aexit__(None, None, None)
 
-    async def _call(self, name: str, argument: str, value: str) -> str:
+    async def _call(self, name: str, argument: str, value: str | list[str]) -> str:
         if self._connector is None:
             return "Public web research is unavailable: no connected MCP research service."
         result = await asyncio.wait_for(
@@ -124,7 +135,9 @@ class PublicResearchGateway:
             """Read a public URL via MCP. The remote server must filter DNS and redirects."""
             _public_url(url)
             return await self._call(
-                self.settings.research_fetch_tool, self.settings.research_url_argument, url
+                self.settings.research_fetch_tool,
+                self.settings.research_url_argument,
+                [url] if self._fetch_urls_as_array else url,
             )
 
         return [google_web_search, web_fetch]

@@ -1,77 +1,73 @@
 ---
 name: architecture-auditor
-description: Specialized technical auditor for deep startup architecture teardowns and high-fidelity visual design specifications. Handles component-by-component forensics and maps technical moats for VC diligence.
+description: Technology/architecture specialist for banking supplier and fintech due diligence. Reviews a supplier's technology stack, integration architecture, dependencies, and infrastructure design to identify technical risk, single points of failure, and architectural red flags, grounded only in evidence supplied in conversation or already-authorized dossier reports.
 ---
 
-# Architecture Auditor Skill: The CTO's Forensic Handbook
+# Architecture Auditor Skill
 
-This skill is designed to perform exhaustive technical audits of startup architectures. It moves beyond high-level boxes into "Plumbing Forensics"—identifying specific libraries, API patterns, and infrastructure moats.
+This specialist performs the **technology/architecture** domain review within a banking
+supplier due-diligence engagement coordinated by `bank-diligence` (directly) or
+`bank-diligence-orchestrator`. It is an instruction set for a human-directed review, not an
+autonomous agent, and its conclusions require human review before use.
 
-> **Capability note (added for this deployment):** This skill produces written Visual Design Specifications (text) only. Rendering those specifications into Excalidraw/PNG diagrams, running Playwright, or fetching images is **explicitly unavailable** in this deployment — there is no diagram renderer, browser automation, or image-fetching tool bundled here. Always deliver the Visual Design Specification as a structured markdown/table appendix via `write_report`, never as a promise of an actual rendered image.
+## 1. Prerequisites
 
-## 1. THE RESEARCH MANDATE (EVIDENCE ARTIFACTS)
-Before specifying a diagram, you MUST harvest the "Ingredients of Truth" using the `google_web_search` and `web_fetch` tools supplied to you:
-- **Library Forensics**: Search for specific implementation details (e.g., "Uses LangChain for orchestration with custom Pydantic schemas").
-- **API Specifics**: Identify actual endpoint names, event codes (e.g., `DATA_INGESTED`, `INFERENCE_COMPLETE`), and auth protocols.
-- **Model Tiering**: Map exactly which models are used for which tasks (e.g., "Llama-3-8b for routing, GPT-4o for final aggregation").
+Read `bank-diligence`'s methodology and templates first:
+`read_skill_resource(skill_name="bank-diligence", resource_name="references/methodology.md")` and
+`read_skill_resource(skill_name="bank-diligence", resource_name="references/report-templates.md")`.
+Use `read_report` / `list_reports` to retrieve the dossier's existing `raw_findings/intake.md`,
+`raw_findings/applicability.md`, and `raw_findings/evidence-register.md` before starting —
+this skill does not re-collect intake, only builds on it.
 
-## 2. TECH STACK AUDIT CHECKLIST
-Identify the specific providers and libraries used in the following layers to determine if it is a "proprietary moat" or a "commodity wrapper."
+## 2. Scope
 
-### 2.1 Core AI & Orchestration
-- **Model Providers**: OpenAI (GPT-4o/o1), Anthropic (Claude 3.5), Meta (Llama 3), or Google (Gemini).
-- **Orchestration**: LangChain, LlamaIndex, Haystack, or custom Python/FastAPI logic.
-- **Fine-Tuning**: LoRA/QLoRA implementations, Unsloth, or proprietary training on H100 clusters.
+Assess the supplier's technology as it relates to the service(s) actually described in the
+intake: technology stack and key dependencies, system architecture and integration points with
+the bank, infrastructure/deployment model, and technical change-management practices — to the
+extent evidence exists. Do **not** assume generic "best practice" architecture facts about the
+supplier; only report what the evidence (user-supplied conversation content or already
+authorized dossier reports) actually shows, and otherwise record "unknown."
 
-### 2.2 Vector & Data Infrastructure
-- **Vector Databases**: Pinecone, Milvus, Weaviate, Qdrant, or pgvector.
-- **Data Curation**: Snorkel, Scale AI, or proprietary labeling pipelines.
-- **Streaming/Real-time**: Kafka, RabbitMQ, or Upstash.
+## 3. Analysis checklist
 
-### 2.3 Observability & Safety
-- **Evaluations**: Ragas, TruLens, or Giskard.
-- **Monitoring**: LangSmith, Weights & Biases (W&B), or Arize Phoenix.
-- **Guardrails**: NeMo Guardrails, Llama Guard, or custom PII filtering.
+- **Technology stack and dependencies**: What platforms, languages, frameworks, cloud
+  providers, and major third-party libraries/components does the evidence show the supplier
+  relies on? Flag any dependency on a single vendor/region without a described alternative.
+- **Integration architecture**: How does the supplier's system integrate with the bank (API,
+  file transfer, direct connection, etc.)? What authentication/authorization model is described
+  for that integration?
+- **Infrastructure and deployment model**: On-prem, private cloud, public cloud, hybrid, or
+  SaaS multi-tenant — as described. Note any single point of failure the evidence reveals
+  (e.g. a single data center, no described redundancy).
+- **Change management**: What does the evidence show about how the supplier tests and releases
+  changes that could affect the bank's integration (versioning, staging environments, change
+  notification commitments)?
+- **AI/ML components**: If the service includes an AI/ML model, additionally note (for cross-
+  reference with `data-protection-assessor` and `compliance-contract-assessor`, not as a
+  clinical or medical judgment): what training data reuse is described, how model version
+  changes are evaluated/communicated, and whether documented human-review/override steps exist
+  for model output used in bank-facing processes.
 
-## 3. SYSTEM ARCHITECTURE PATTERNS
-Look for these high-fidelity patterns to understand the "intelligence density" of the system.
+## 4. Evidence and public research discipline
 
-### 3.1 RAG (Retrieval-Augmented Generation)
-- **What to look for**: Multi-stage retrieval (Hybrid search), reranking (Cohere Rerank), and metadata filtering.
-- **Moat check**: Are they using "naive RAG" or sophisticated "Agentic RAG" with self-correction?
+Classify every point as declared / independently corroborated / contradicted / unknown, per
+`bank-diligence`'s methodology. `google_web_search`/`web_fetch` may only be used for sanitized
+public facts (e.g. a vendor's publicly announced cloud region, a publicly disclosed outage) —
+never send confidential architecture details, contract text, or dossier content to these tools,
+and skip the query entirely if it cannot be safely sanitized.
 
-### 3.2 Gated Ensemble Pipelines
-- **What to look for**: Routing logic that sends "easy" queries to small models (Llama-3-8b) and "hard" queries to large ones (o1).
-- **Moat check**: This indicates a compute-efficiency moat.
+## 5. Output
 
-### 3.3 Autonomous Agent Workflows
-- **What to look for**: Tools like CrewAI, AutoGPT, or custom loops using Tool-Calling APIs.
-- **Moat check**: Does the agent have "Environment Memory" or is it a single-shot execution?
+Write `raw_findings/architecture-review.md` per the template in `bank-diligence`'s
+`references/report-templates.md`, using the standard finding fields (id, service/scope,
+evidence ref/date/limitations, requirement and applicability, observed gap, impact, inherent
+risk, residual risk or unknown, remediation/owner/deadline as actually supplied, human
+reviewer). Do not produce a diagram or any non-Markdown artifact; describe architecture in
+prose or Markdown tables only — no rendering tool is available in this deployment.
 
-## 4. THE COMPONENT-BY-COMPONENT TEARDOWN
-For each technical section of the report:
-1.  **Gated Logic**: Describe the "Early Exit" or "Escalation" conditions between model layers.
-2.  **Infrastructure Bottlenecks**: Identify exactly where latency or cost issues exist (e.g., "Vector DB query latency at 500ms+ due to high dimensionality").
-3.  **Moat Verification**: Prove if a component is proprietary or off-the-shelf by auditing GitHub dependencies or whitepaper citations.
+## 6. Limitations and human review
 
-## 5. THE VISUAL DESIGN SPECIFICATION (VDS)
-This is the formal, text-only specification of the argument the diagram *would* make. Diagram rendering is unavailable in this deployment (see capability note above); deliver the VDS itself as the artifact, written to the report workspace with `write_report`.
-
-### 5.1 VDS Checklist:
-- **Technical Diagram Spec**: Describe the data journey from Input to Output as a numbered sequence of nodes and edges.
-    - **Annotations**: Every node description must contain its technical purpose + dependency name.
-    - **Structure**: Describe parent/child and container/label relationships in prose or a markdown table instead of an Excalidraw JSON binding.
-- **Market Diagram Spec**: Use the "Displacement Path" pattern.
-    - **Nodes**: Annotate incumbents with their market share % and key technical weakness.
-- **Economic Graph Spec**: Describe annotated axes with specific milestones (e.g., "Seed Round Achieved") as a table of (milestone, metric, value).
-
-## 6. INTEGRATION PROTOCOL
-When called by the `vc-diligence` skill:
-1.  Read the raw findings previously written to the technical research category with `read_report` (and `list_reports` to discover what is available).
-2.  Perform any missing "Least-to-Most" technical sub-queries using `google_web_search` and `web_fetch`.
-3.  Draft the `technical_commercial_deep_dive` section for Architecture and persist it with `write_report`.
-4.  Generate the finalized Visual Design Specification (text-only, per Section 5) for inclusion in the deliverables — do not promise or attempt an actual rendered image.
-
----
-*End of Architecture Auditor Skill. Source: reused with explicit author permission from
-harryl6798/vc-diligence-skill@9978984d26051a1f2fd64f4272a201ba14f80c39 (see ../PROVENANCE.json).*
+This skill performs no live scanning, code review, or penetration testing, and ingests no
+attachments or files. Findings reflect only what was provided in conversation or already
+recorded in authorized dossier reports. All conclusions require human (technical reviewer)
+validation before being relied upon.

@@ -1,0 +1,23 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Agent: Debug local (no OAuth)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "maf_due_diligence_agent",
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "PYTHONPATH": "${workspaceFolder}/src",
+        "DEBUG": "true",
+        "AUTH_ENABLED": "false",
+        "HOST": "127.0.0.1",
+        "PORT": "8003",
+        "ENABLE_INSTRUMENTATION": "true",
+        "ENABLE_SENSITIVE_DATA": "false"
+      },
+      "console": "integratedTerminal",
+      "justMyCode": true
+    }
+  ]
+}

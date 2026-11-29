@@ -120,6 +120,40 @@ async def test_discovery_failure_closes_connector(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_fetch_supports_remote_array_of_urls(monkeypatch):
+    class ArrayFetchConnector(FakeConnector):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.functions[1] = FunctionTool(
+                name="fetch",
+                input_model={
+                    "type": "object",
+                    "properties": {"urls": {"type": "array", "items": {"type": "string"}}},
+                    "required": ["urls"],
+                },
+            )
+
+    monkeypatch.setattr(mcp, "MCPStreamableHTTPTool", ArrayFetchConnector)
+    gateway = mcp.PublicResearchGateway(
+        Settings(
+            research_mcp_url="https://research.example.test/mcp",
+            research_search_tool="search",
+            research_fetch_tool="fetch",
+            research_url_argument="urls",
+        )
+    )
+    await gateway.connect()
+    try:
+        _, fetch = gateway.tools()
+        assert await fetch("https://example.com/report") == "public source"
+        assert ArrayFetchConnector.instances[-1].calls == [
+            ("fetch", {"urls": ["https://example.com/report"]})
+        ]
+    finally:
+        await gateway.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "invalid_type, required", [("integer", ["query"]), ("string", ["query", "secret"])]
 )

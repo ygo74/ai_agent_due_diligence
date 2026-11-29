@@ -41,33 +41,44 @@ class DiligenceTestClient(FunctionInvocationLayer, BaseChatClient):
         self.tool_results = results
         stage = len(results)
         if stage == 0:
-            name, arguments = "load_skill", {"skill_name": "vc-diligence"}
+            name, arguments = "load_skill", {"skill_name": "bank-diligence"}
         elif stage == 1:
-            assert "VC Diligence Skill" in str(results[0].result)
-            name, arguments = "initialize_dossier", {"label": "public startup test"}
+            assert "Banking Supplier Due Diligence Skill" in str(results[0].result)
+            name, arguments = (
+                "read_skill_resource",
+                {
+                    "skill_name": "bank-diligence",
+                    "resource_name": "references/report-templates.md",
+                },
+            )
         elif stage == 2:
-            dossier_id = json.loads(results[1].result)["dossier_id"]
+            assert "deliverables/diligence-report.md" in str(results[1].result)
+            name, arguments = "initialize_dossier", {"label": "synthetic bank supplier"}
+        elif stage == 3:
+            dossier_id = json.loads(results[2].result)["dossier_id"]
             name, arguments = (
                 "write_report",
                 {
                     "dossier_id": dossier_id,
-                    "relative_path": "deliverables/summary.md",
+                    "relative_path": "deliverables/diligence-report.md",
                     "content": (
-                        "# Evidence\nPublic test evidence.\n# Limitations\nNo live research.\n"
+                        "# Draft Supplier Diligence\n# Evidence\nPublic test evidence.\n"
+                        "# Limitations\nNo live research; jurisdiction unconfirmed.\n"
+                        "# Human review\nPending; no supplier approval.\n"
                     ),
                 },
             )
-        elif stage == 3:
-            dossier_id = json.loads(results[1].result)["dossier_id"]
+        elif stage == 4:
+            dossier_id = json.loads(results[2].result)["dossier_id"]
             name, arguments = (
                 "read_report",
                 {
                     "dossier_id": dossier_id,
-                    "relative_path": "deliverables/summary.md",
+                    "relative_path": "deliverables/diligence-report.md",
                 },
             )
         else:
-            assert "Public test evidence" in json.loads(results[3].result)["content"]
+            assert "Public test evidence" in json.loads(results[4].result)["content"]
             name, arguments = None, None
         contents = (
             [Content.from_function_call(f"step-{stage}", name, arguments=arguments)]
@@ -108,6 +119,7 @@ def signing(monkeypatch):
 
 def _app_and_model(tmp_path):
     settings = Settings(
+        _env_file=None,
         auth_enabled=True,
         oauth_issuer="https://issuer.example.test",
         oauth_jwks_url="https://issuer.example.test/jwks",
@@ -134,6 +146,13 @@ def test_protocol_loads_native_skill_and_persists_under_jwt_identity(tmp_path, s
     app, model = _app_and_model(tmp_path)
     headers = {"Authorization": f"Bearer {signing()}"}
     with TestClient(app, base_url="http://localhost:8000") as client:
+        card = client.get("/a2a/.well-known/agent-card.json", headers=headers)
+        assert card.status_code == 200
+        assert {skill["id"] for skill in card.json()["skills"]} == {
+            "bank-diligence",
+            "architecture-auditor",
+            "bank-diligence-orchestrator",
+        }
         if protocol.startswith("responses"):
             response = client.post(
                 "/v1/responses",
@@ -192,18 +211,20 @@ def test_protocol_loads_native_skill_and_persists_under_jwt_identity(tmp_path, s
             )
         assert response.status_code == 200, response.text
         assert "Verified persisted diligence report" in response.text, response.text
-        assert len(model.tool_results) == 4
+        assert len(model.tool_results) == 5
         assert "load_skill" in model.advertised_tools
         assert "run_skill_script" not in model.advertised_tools
-        files = list(tmp_path.rglob("summary.md"))
+        files = list(tmp_path.rglob("diligence-report.md"))
         assert len(files) == 1
         identity = ExecutionIdentity("https://issuer.example.test", "analyst-1")
         assert identity.hashed_key in str(files[0])
-        dossier_id = json.loads(model.tool_results[1].result)["dossier_id"]
+        dossier_id = json.loads(model.tool_results[2].result)["dossier_id"]
         with execution_scope(identity):
             assert (
                 "Public test evidence"
-                in make_report_tools(tmp_path)[2](dossier_id, "deliverables/summary.md")["content"]
+                in make_report_tools(tmp_path)[2](dossier_id, "deliverables/diligence-report.md")[
+                    "content"
+                ]
             )
         if protocol == "a2a":
             task_id = response.json()["result"]["task"]["id"]

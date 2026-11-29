@@ -2,8 +2,7 @@
 
 This module is the single integration point between the repository's
 filesystem skill bundle (``skills/<name>/SKILL.md``) and the agent-framework
-Skills subsystem. See ``skills/PROVENANCE.json`` for the upstream source and
-license/permission basis of the bundled skill content.
+Skills subsystem.
 
 Design notes
 ------------
@@ -15,10 +14,10 @@ Design notes
 * Only the directories matching ``enabled_names`` are ever handed to
   ``FileSkillsSource``, so skills that exist on disk but were not requested
   are never discovered, loaded, or advertised to the agent.
-* Bundled Python files are read-only resources. Script discovery is disabled
+* Skill resources are read-only. Script discovery is disabled
   and ``ReadOnlySkillsProvider`` removes the SDK's generic script tool.
 * ``load_skill`` and ``read_skill_resource`` approval is disabled because the
-  bundle is a trusted, first-party-reviewed source (see PROVENANCE.json).
+    bundle is a trusted, first-party-reviewed source.
   ``run_skill_script`` approval is left at its default (required) since it is
   moot here -- no scripts are ever exposed to run.
 """
@@ -39,19 +38,13 @@ from agent_framework import (
     SkillsSourceContext,
 )
 
-#: Default set of skill names this deployment enables when the parent
-#: application does not override the selection. Matches the parent settings
-#: default (vc-diligence, architecture-auditor, tech-brief-orchestrator).
 DEFAULT_SKILL_NAMES: tuple[str, ...] = (
-    "vc-diligence",
+    "bank-diligence",
     "architecture-auditor",
-    "tech-brief-orchestrator",
+    "bank-diligence-orchestrator",
 )
 
-#: File extensions treated as readable skill resources. ``.py`` is included
-#: (in addition to agent-framework's own defaults) so that any bundled Python
-#: file -- such as the vc-diligence validator -- is discoverable as a
-#: read-only resource even though script execution is disabled below.
+#: Resource format allowlist; these files are readable, never executable.
 _RESOURCE_EXTENSIONS: tuple[str, ...] = (
     ".md",
     ".json",

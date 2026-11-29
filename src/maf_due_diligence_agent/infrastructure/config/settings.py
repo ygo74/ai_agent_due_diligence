@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     app_name: str = "MAF Due Diligence Agent"
     app_version: str = "0.1.0"
     environment: Literal["development", "staging", "production"] = "development"
+    debug: bool = False
     host: str = "0.0.0.0"
     port: int = 8000
     public_base_url: str = "http://localhost:8000"
@@ -30,7 +31,7 @@ class Settings(BaseSettings):
 
     skills_enabled: bool = True
     skills_path: Path = Path("skills")
-    enabled_skills: str = "vc-diligence,architecture-auditor,tech-brief-orchestrator"
+    enabled_skills: str = "bank-diligence,architecture-auditor,bank-diligence-orchestrator"
     reports_root: Path = Path("data/reports")
     max_report_bytes: int = Field(default=1_000_000, gt=0)
     max_dossier_bytes: int = Field(default=10_000_000, gt=0)

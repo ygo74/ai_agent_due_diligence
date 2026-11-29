@@ -19,7 +19,7 @@ def create_agent(
     return Agent(
         client=client,
         name=settings.app_name,
-        description="VC diligence with configurable skills and isolated Markdown reports.",
+        description="Banking supplier diligence with evidence, risk analysis and human review.",
         instructions=load_instructions(settings),
         tools=list(tools),
         context_providers=list(context_providers),

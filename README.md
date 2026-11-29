@@ -1,6 +1,6 @@
 # Microsoft Agent Framework — agent due diligence
 
-Agent Python auto-hébergé avec [Microsoft Agent Framework](https://learn.microsoft.com/agent-framework/), skills VC/startups, rapports Markdown persistants et recherche publique MCP optionnelle. L'adaptation bancaire reste hors périmètre.
+Agent Python auto-hébergé avec [Microsoft Agent Framework](https://learn.microsoft.com/agent-framework/), dédié à l'évaluation des fournisseurs et fintechs d'une banque : technologie, cybersécurité, résilience, conformité et risques tiers. Rapports Markdown persistants et recherche publique MCP optionnelle. Le cadre est international générique ; juridictions et exigences applicables sont établies pour chaque dossier.
 
 ## Architecture
 
@@ -59,18 +59,54 @@ Le contenu fourni doit rester descriptif : les entrées utilisateur, les documen
 
 ## Skills natifs MAF
 
-Les huit skills de [vc-diligence-skill](https://github.com/harryl6798/vc-diligence-skill) sont intégrés localement :
+Les huit skills VC ont été **remplacés** par un ensemble bancaire dans [skills/](skills/) :
 
-- Activés par défaut : `vc-diligence`, `architecture-auditor`, `tech-brief-orchestrator`.
-- Optionnels : `causal-probe-specialist`, `lookout-trajectory-analyst`, `mecha-infrastructure-expert`, `sae-rad-factory`, `superposition-auditor`.
+| Skill | Rôle | Activation |
+|---|---|---|
+| `bank-diligence` | Cadrage fournisseur/service, criticité, exigences, preuves et revue de base de tous les domaines | Par défaut |
+| `architecture-auditor` | Architecture, intégration, flux de données, dépendances et risques techniques/IA | Par défaut |
+| `bank-diligence-orchestrator` | Coordination des revues, consolidation des risques et dossier pour validation humaine | Par défaut |
+| `cybersecurity-auditor` | Gouvernance cyber, accès, protection, développement sécurisé et preuves de contrôle | Optionnel |
+| `operational-resilience-assessor` | Continuité, reprise, incidents, dépendances, concentration et sortie | Optionnel |
+| `data-protection-assessor` | Données, rôles de traitement, transferts, conservation et usages IA | Optionnel |
+| `compliance-contract-assessor` | Applicabilité réglementaire, autorisations de service et clauses contractuelles | Optionnel |
+| `financial-viability-assessor` | Pérennité financière du prestataire et continuité de service, pas risque de crédit client | Optionnel |
 
-Configurer `SKILLS_ENABLED`, `SKILLS_PATH` et `ENABLED_SKILLS` (noms séparés par virgules). Un nom absent ou invalide provoque une erreur de démarrage. Les fichiers ne sont pas téléchargés au runtime. Redémarrer après modification.
+Configurer `SKILLS_ENABLED`, `SKILLS_PATH` et `ENABLED_SKILLS` (noms séparés par virgules). Un nom absent ou invalide provoque une erreur de démarrage. Les fichiers ne sont pas téléchargés au runtime. Redémarrer après modification. Pour rendre les huit revues disponibles :
 
-Le provider natif `SkillsProvider` annonce uniquement les métadonnées autorisées, puis charge `SKILL.md` via `load_skill` et les ressources via `read_skill_resource`. Il ne concatène pas les huit instructions dans le prompt. Les lectures de ce bundle de confiance sont autorisées sans interaction ; aucun script runner ni outil shell n'est enregistré. Les skills ne créent pas de sous-agents autonomes. La carte A2A reflète les skills activés, sans confondre métadonnées A2A et chargement MAF.
+```dotenv
+ENABLED_SKILLS=bank-diligence,architecture-auditor,bank-diligence-orchestrator,cybersecurity-auditor,operational-resilience-assessor,data-protection-assessor,compliance-contract-assessor,financial-viability-assessor
+```
 
-Révision amont : `9978984d26051a1f2fd64f4272a201ba14f80c39`. Aucun fichier de licence n'était présent dans cette révision ; l'utilisateur a déclaré disposer de l'autorisation de réutilisation et redistribution. Cette déclaration ne constitue pas une nouvelle licence. La [provenance et les adaptations de portabilité](skills/PROVENANCE.json) sont conservées dans le bundle [skills/](skills/) : outils Gemini remplacés, chemins locaux remplacés par dossiers, phases Excalidraw signalées indisponibles. Le validateur amont est conservé sans être exécutable par l'agent. Vérifier les droits avant toute redistribution ultérieure.
+Le provider natif `SkillsProvider` annonce uniquement les métadonnées autorisées, puis charge `SKILL.md` via `load_skill` et les ressources via `read_skill_resource`. La [méthodologie](skills/bank-diligence/references/methodology.md) et les [modèles de rapports](skills/bank-diligence/references/report-templates.md) sont des ressources Markdown lues à la demande. Aucun script runner ni outil shell n'est enregistré. Les skills ne créent pas de sous-agents autonomes. La carte A2A reflète les skills activés.
 
-Pour mettre à jour : choisir une révision, vérifier les droits et métadonnées, reprendre les adaptations documentées, tester la sélection/lecture native et reconstruire ou remonter le bundle en lecture seule. Les cinq spécialistes contiennent des hypothèses spécifiques à une entreprise et à l'IA médicale ; elles doivent être vérifiées. Un spécialiste désactivé est annoncé indisponible.
+Conserver `bank-diligence` dans une sélection personnalisée : les autres skills utilisent ses ressources communes. Un spécialiste désactivé est déclaré indisponible ; la revue de base ne doit pas être présentée comme une assurance spécialisée. Disponibilité et réalisation effective d'une revue sont distinctes : les trois skills par défaut ne signifient donc pas que les huit revues approfondies ont été réalisées.
+
+### Migration depuis le bundle VC
+
+Mettre à jour les anciennes valeurs `ENABLED_SKILLS`, les bundles montés et les appels explicites à `load_skill` : il n'y a pas d'alias silencieux. `architecture-auditor` conserve son nom mais son contenu devient bancaire.
+
+| Ancien nom | Nouveau nom |
+|---|---|
+| `vc-diligence` | `bank-diligence` |
+| `tech-brief-orchestrator` | `bank-diligence-orchestrator` |
+| `causal-probe-specialist` | `cybersecurity-auditor` |
+| `lookout-trajectory-analyst` | `financial-viability-assessor` |
+| `mecha-infrastructure-expert` | `operational-resilience-assessor` |
+| `sae-rad-factory` | `data-protection-assessor` |
+| `superposition-auditor` | `compliance-contract-assessor` |
+
+Les rapports existants ne sont ni supprimés ni transformés. Le validateur Excalidraw obsolète est retiré. Les skills bancaires sont rédigés pour ce projet et ne constituent pas un référentiel certifié ; vérifier les droits avant redistribution et faire valider les instructions par les experts métier avant production.
+
+### Cadrage et livrables bancaires
+
+Chaque dossier précise au minimum : entités banque/fournisseur, service et usages, juridictions, régulateurs pertinents, lieux de traitement, criticité et impacts banque/clients, dépendances/sous-traitants, date d'évaluation et politiques internes disponibles. Ne pas supposer DORA, RGPD ou un autre texte applicable. Distinguer obligation juridique, attente prudentielle, standard volontaire et politique interne, avec source/version/statut et validation d'applicabilité.
+
+Les preuves viennent de la conversation ou de rapports Markdown déjà autorisés. Aucun connecteur documentaire, lecteur PDF, scanner cyber ou test de reprise n'a été ajouté. L'analyse distingue déclaration du fournisseur, preuve corroborée, contradiction et information manquante ; absence de document et certificat ne valent pas conformité. Le risque résiduel est inconnu si les preuves de contrôle sont insuffisantes, sans score automatique d'approbation.
+
+Les modèles structurent `raw_findings/intake.md`, `raw_findings/evidence-register.md`, `raw_findings/applicability.md`, puis `deliverables/diligence-report.md`, `deliverables/risk-register.md`, `deliverables/remediation-plan.md` et `deliverables/review-handoff.md`. Les revues spécialisées peuvent compléter ces artefacts. Les constats citent les preuves, impacts, limites, risques, actions proposées et validations humaines requises.
+
+Tous les rapports sont des **projets pour revue humaine**. Les risques critiques non résolus empêchent une recommandation favorable ; acceptation de risque, approbation fournisseur, avis juridique, signature contractuelle et notifications restent aux personnes habilitées. Les skills ne traitent ni l'octroi de crédit, ni les acquisitions bancaires, ni un parcours complet de KYC/LCB-FT client.
 
 ## Rapports et recherche publique
 
@@ -86,7 +122,7 @@ La recherche sortante est **distincte** du serveur entrant `/mcp/`. Configurer `
 
 HTTPS est obligatoire sauf HTTP sur localhost en développement. Le bearer entrant et la clé Foundry ne sont jamais transmis à ce serveur. `RESEARCH_TIMEOUT_SECONDS` et `RESEARCH_MAX_RESULT_CHARS` limitent appels et réponses. Sans service, les outils annoncent leur indisponibilité, sans inventer de sources.
 
-**Politique réseau requise côté serveur MCP :** filtrer DNS, destinations privées et redirections ; limiter taille et durée des téléchargements. Le client rejette les URL privées évidentes, mais ne peut garantir le comportement réseau d'un serveur distant. Les instructions interdisent l'envoi de documents confidentiels, de données personnelles ou de secrets ; ce n'est pas un moteur DLP. N'activer ce connecteur que pour des recherches publiques et un serveur de confiance.
+**Politique réseau requise côté serveur MCP :** filtrer DNS, destinations privées et redirections ; limiter taille et durée des téléchargements. Le client rejette les URL privées évidentes, mais ne peut garantir le comportement réseau d'un serveur distant. Les instructions interdisent l'envoi de documents confidentiels, données personnelles, secrets et détails non publics, y compris dans des requêtes dérivées du dossier ; ce n'est pas un moteur DLP ni une garantie de non-divulgation. N'activer ce connecteur que pour des recherches publiques et un serveur de confiance.
 
 ## Exécution locale
 
@@ -123,9 +159,9 @@ docker build -t maf-due-diligence-agent:0.1.0 .
 
 - L'état des conversations est en mémoire et donc local au processus. Pour plusieurs réplicas ou des sessions durables, remplacer `AgentState` par une implémentation de stockage partagée et adossée à l'identité OAuth2.
 - La clé API Foundry appartient au processus et doit être injectée par le gestionnaire de secrets de la plateforme de déploiement.
-- Pas de système bancaire, AML/KYC, accès documentaire privé, conformité réglementaire garantie ni workflow multi-agent durable.
-- Pas de diagrammes Excalidraw ni exécution arbitraire de scripts. Les rapports distinguent preuves, hypothèses et lacunes, sans garantir 30 pages.
-- Les tests locaux utilisent des doubles de modèle et de services. Ils ne remplacent pas la validation d'inférence avec votre Foundry, fournisseur OIDC et serveur MCP réels.
+- Pas de connecteurs au SI bancaire, parcours AML/KYC client, ingestion documentaire privée ou workflow multi-agent durable. La conformité n'est jamais garantie par ces instructions.
+- Pas de diagrammes Excalidraw ni exécution arbitraire de scripts. Les rapports distinguent preuves, hypothèses et lacunes, sans longueur imposée.
+- Les tests vérifient le chargement natif des skills/ressources et les protocoles avec un modèle simulé, des jetons synthétiques et un serveur MCP local. Ils ne mesurent pas la qualité métier du modèle et ne remplacent pas une évaluation sur des cas fournisseurs représentatifs et autorisés, ni la validation des services Foundry/OIDC/MCP réels.
 
 ## Références Microsoft Learn
 

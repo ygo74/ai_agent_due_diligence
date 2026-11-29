@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     app_version: str = "0.1.0"
     environment: Literal["development", "staging", "production"] = "development"
     debug: bool = False
+    responses_progress_enabled: bool = True
     host: str = "0.0.0.0"
     port: int = 8000
     public_base_url: str = "http://localhost:8000"

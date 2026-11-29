@@ -31,6 +31,36 @@ La carte A2A est publiée sous `/a2a/.well-known/agent-card.json`. Les appels A2
 
 Le MCP entrant conserve sa protection contre le DNS rebinding : définir `PUBLIC_BASE_URL` avec le nom public réellement utilisé par les clients/proxy, pour autoriser le Host et l'Origin correspondants. Les appels Responses ne peuvent pas remplacer les instructions serveur via `instructions` ou des messages `system`/`developer`.
 
+## Avancement dans LibreChat (Responses)
+
+Pour un appel `POST /v1/responses` avec `stream: true`, l’agent émet immédiatement un état de démarrage, puis des lignes de début/fin d’appel d’outil ou d’échec. Le middleware MAF observe les invocations effectives ; les états sont projetés en texte assistant standard (`response.output_text.delta`) par l’adaptateur Responses natif. Aucun événement SSE personnalisé ni changement LibreChat n’est requis pour un client qui affiche ces deltas.
+
+Exemple d’affichage, suivi du texte de réponse du modèle :
+
+> ⏳ Traitement de la demande démarré.
+>
+> 🌐 Étape 1 — Consultation d’une source publique — `example.org` : en cours.
+>
+> 🌐 Étape 1 — Consultation d’une source publique — `example.org` : appel terminé.
+>
+> 📝 Étape 2 — Écriture d’un rapport — `deliverables/synthese.md` : en cours.
+>
+> 📚 Étape 3 — Chargement des instructions d’un skill — `bank-diligence` : en cours.
+
+Les notifications contiguës sont regroupées dans un même bloc assistant avec des paragraphes Markdown séparés. Un contenu natif intercalé ferme ce bloc ; les notifications suivantes ouvrent un nouveau bloc, sans réutiliser un item Responses fermé. La réponse du modèle reste distincte et son texte n’est pas modifié. Les emojis sont fixes : 🔎 recherche, 🌐 source publique, 📝 écriture, 📖 lecture, 📚 skill, 📁 dossier/liste et ⚙️ outil inconnu. Les états restent également exprimés en texte.
+
+`RESPONSES_PROGRESS_ENABLED=true` active cet affichage par défaut. Définir `false` et redémarrer pour retrouver le flux sans lignes d’avancement. Les réponses non streamées et les protocoles MCP, A2A et AG-UI ne sont pas modifiés.
+
+Les lignes synthétiques utilisent des libellés contrôlés et uniquement trois métadonnées sélectionnées : le chemin relatif Markdown (`raw_findings/` ou `deliverables/`) pour lire/écrire un rapport, le nom d’hôte pour `web_fetch` et le nom du skill pour charger ses instructions/lire ses ressources, s’il figure dans les métadonnées des skills activés. Ces valeurs sont validées, bornées et présentées sans interprétation Markdown. Une valeur absente, invalide ou non autorisée conserve le libellé générique. Le contexte du début est réutilisé à la fin, même pour des appels parallèles.
+
+Les requêtes de recherche, chemins/paramètres/fragments d’URL, identifiants de dossier, labels de dossier, contenus et autres arguments/résultats ne sont pas affichés dans les statuts. Aucun diagnostic d’exception ni raisonnement interne n’est exposé. L’hôte correspond à la destination demandée ; sa validation syntaxique ne vérifie ni DNS ni redirections et ne garantit pas une lecture réussie. Un chemin relatif de rapport peut contenir un intitulé sensible : il sera visible dans l’historique, comme les autres métadonnées autorisées.
+
+Les outils inconnus sont affichés comme « Appel d’un outil ». « Appel terminé » indique un retour d’invocation, pas une preuve de réussite métier ; les exceptions et les erreurs structurées reconnues sont signalées comme échecs. Le chargement d’un skill ne signifie pas qu’une revue spécialisée a été réalisée. Aucun pourcentage ni étape métier hypothétique n’est annoncé.
+
+L’avancement est isolé par requête et ne modifie pas les messages conservés dans la session serveur du modèle. **Les lignes restent toutefois du texte assistant visible**, donc peuvent être conservées dans l’historique LibreChat et réintroduites si le client renvoie cet historique. Le contenu natif de la réponse et des appels d’outils n’est pas expurgé par cette fonction : les garanties ci-dessus concernent les lignes synthétiques.
+
+Si la page reste blanche, vérifier que LibreChat envoie bien `stream: true`, affiche les deltas Responses et que le reverse proxy ne tamponne pas le SSE (`Cache-Control: no-cache`, `X-Accel-Buffering: no`). Le texte de démarrage évite une attente sans message, mais n’est pas un heartbeat ni une estimation de temps restant pendant une longue opération. L’affichage exact dépend de la version/connecteur LibreChat et doit être vérifié sur l’instance utilisée.
+
 ## Configuration
 
 Créer le fichier local de secrets à partir du modèle fourni :

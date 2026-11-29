@@ -12,9 +12,12 @@ from agent_framework_hosting_responses import (
     responses_session_id,
     responses_to_run,
 )
+from anyio import CancelScope
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
+from starlette.types import Receive, Scope, Send
 
+from ...infrastructure.agent_framework.progress import with_progress
 from ...infrastructure.security.oauth import Principal
 from ..http.security import require_principal
 
@@ -31,7 +34,25 @@ _ALLOWED_RESPONSE_OPTIONS = frozenset(
 )
 
 
-def responses_router(agent: Agent, state: AgentState[Agent]) -> APIRouter:
+class _ClosingStreamingResponse(StreamingResponse):
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            # A failed ASGI send can leave the body generator suspended at yield.
+            with CancelScope(shield=True):
+                close = getattr(self.body_iterator, "aclose", None)
+                if close is not None:
+                    await close()
+
+
+def responses_router(
+    agent: Agent,
+    state: AgentState[Agent],
+    *,
+    progress_enabled: bool = True,
+    progress_skill_names: frozenset[str] = frozenset(),
+) -> APIRouter:
     router = APIRouter(prefix="/v1", tags=["OpenAI Responses"])
 
     @router.post("/responses")
@@ -66,15 +87,29 @@ def responses_router(agent: Agent, state: AgentState[Agent]) -> APIRouter:
         session = await state.get_or_create_session(session_key)
 
         if run["stream"]:
-            stream = agent.run(run["messages"], options=options, session=session, stream=True)
+            stream = (
+                with_progress(
+                    lambda observer: agent.run(
+                        run["messages"],
+                        options=options,
+                        session=session,
+                        stream=True,
+                        middleware=[observer],
+                    ),
+                    skill_names=progress_skill_names,
+                )
+                if progress_enabled
+                else agent.run(run["messages"], options=options, session=session, stream=True)
+            )
 
             async def events() -> AsyncIterator[str]:
-                async for event in responses_from_streaming_run(
-                    stream,
-                    response_id=response_id,
-                    conversation_id=conversation_id,
-                ):
-                    yield event
+                async with stream:
+                    async for event in responses_from_streaming_run(
+                        stream,
+                        response_id=response_id,
+                        conversation_id=conversation_id,
+                    ):
+                        yield event
                 await _persist_response_session(
                     state,
                     session,
@@ -84,7 +119,7 @@ def responses_router(agent: Agent, state: AgentState[Agent]) -> APIRouter:
                     is_conversation,
                 )
 
-            return StreamingResponse(
+            return _ClosingStreamingResponse(
                 events(),
                 media_type="text/event-stream",
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},

@@ -93,7 +93,14 @@ def create_app(settings: Settings | None = None, *, agent: Agent | None = None) 
             "oauth_enabled": settings.auth_enabled,
         }
 
-    app.include_router(responses_router(agent, agent_state))
+    app.include_router(
+        responses_router(
+            agent,
+            agent_state,
+            progress_enabled=settings.responses_progress_enabled,
+            progress_skill_names=frozenset(skill["name"] for skill in metadata),
+        )
+    )
     add_agent_framework_fastapi_endpoint(
         app,
         agent,

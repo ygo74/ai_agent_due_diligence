@@ -11,6 +11,7 @@ from maf_due_diligence_agent.security import _token_roles, _token_scopes
 def _settings(**overrides: object) -> Settings:
     values: dict[str, object] = {
         "auth_enabled": False,
+        "report_store": "local",
         "agents_file": Path("AGENTS.md"),
         "workflow_file": Path("WORKFLOW.md"),
     }

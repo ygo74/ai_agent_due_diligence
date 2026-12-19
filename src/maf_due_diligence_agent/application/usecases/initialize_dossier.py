@@ -12,8 +12,8 @@ class InitializeDossierUseCase:
     def __init__(self, store: ReportStorePort) -> None:
         self._store = store
 
-    def execute(self, label: str = "") -> DossierHandle:
+    async def execute(self, label: str = "") -> DossierHandle:
         identity = current_execution_identity()
         dossier_label = DossierLabel(label)
-        dossier_id = self._store.initialize_dossier(identity, dossier_label)
+        dossier_id = await self._store.initialize_dossier(identity, dossier_label)
         return DossierHandle(dossier_id=str(dossier_id), label=str(dossier_label))

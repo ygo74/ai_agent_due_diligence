@@ -27,16 +27,25 @@ Guarantees provided by this adapter:
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import os
 import tempfile
 import threading
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
-from ...domain.dossier import ALLOWED_REPORT_AREAS, DossierId, DossierLabel, RelativeReportPath
+from ...domain.dossier import (
+    ALLOWED_REPORT_AREAS,
+    DossierId,
+    DossierLabel,
+    DossierSummary,
+    RelativeReportPath,
+)
 from ...domain.errors import (
+    DomainError,
     DossierNotFoundError,
     ReportNotFoundError,
     ReportQuotaExceededError,
@@ -44,6 +53,7 @@ from ...domain.errors import (
 )
 from ...domain.execution import ExecutionIdentity
 from ...domain.report import ReportContent, ReportSummary
+from .report_urls import local_report_url, validate_report_base_url
 
 _METADATA_FILE_NAME = "_dossier.json"
 _IDENTITIES_DIR_NAME = "identities"
@@ -60,11 +70,13 @@ class LocalReportStore:
         *,
         max_report_bytes: int = 2_000_000,
         max_dossier_bytes: int = 50_000_000,
+        public_base_url: str = "",
     ) -> None:
         if max_report_bytes <= 0 or max_dossier_bytes <= 0:
             raise ValueError("Quotas must be positive integers.")
         if max_report_bytes > max_dossier_bytes:
             raise ValueError("max_report_bytes must not exceed max_dossier_bytes.")
+        self._public_base_url = validate_report_base_url(public_base_url)
         root = Path(root)
         root.mkdir(parents=True, exist_ok=True)
         if root.is_symlink():
@@ -81,7 +93,75 @@ class LocalReportStore:
 
     # -- ReportStorePort -----------------------------------------------
 
-    def initialize_dossier(self, identity: ExecutionIdentity, label: DossierLabel) -> DossierId:
+    async def initialize_dossier(
+        self, identity: ExecutionIdentity, label: DossierLabel
+    ) -> DossierId:
+        return await asyncio.to_thread(self._initialize_dossier_sync, identity, label)
+
+    async def write_report(
+        self,
+        identity: ExecutionIdentity,
+        dossier_id: DossierId,
+        path: RelativeReportPath,
+        content: ReportContent,
+    ) -> ReportSummary:
+        summary = await asyncio.to_thread(
+            self._write_report_sync, identity, dossier_id, path, content
+        )
+        return self._linked_summary(dossier_id, summary)
+
+    async def read_report(
+        self,
+        identity: ExecutionIdentity,
+        dossier_id: DossierId,
+        path: RelativeReportPath,
+    ) -> ReportContent:
+        return await asyncio.to_thread(self._read_report_sync, identity, dossier_id, path)
+
+    async def list_reports(
+        self,
+        identity: ExecutionIdentity,
+        dossier_id: DossierId,
+    ) -> list[ReportSummary]:
+        summaries = await asyncio.to_thread(self._list_reports_sync, identity, dossier_id)
+        return [self._linked_summary(dossier_id, summary) for summary in summaries]
+
+    def _linked_summary(self, dossier_id: DossierId, summary: ReportSummary) -> ReportSummary:
+        return ReportSummary(
+            summary.relative_path,
+            summary.byte_size,
+            local_report_url(self._public_base_url, str(dossier_id), summary.relative_path),
+        )
+
+    async def list_dossiers(self, identity: ExecutionIdentity) -> list[DossierSummary]:
+        return await asyncio.to_thread(self._list_dossiers_sync, identity)
+
+    def _list_dossiers_sync(self, identity: ExecutionIdentity) -> list[DossierSummary]:
+        directory = self._dossiers_dir(identity)
+        if not directory.is_dir():
+            return []
+        result = []
+        for child in sorted(directory.iterdir()):
+            if child.is_symlink() or not child.is_dir():
+                continue
+            try:
+                dossier = DossierId(child.name)
+                metadata_path = self._safe_join(child, _METADATA_FILE_NAME)
+                metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+                label = DossierLabel(metadata["label"])
+            except (ValueError, OSError, KeyError, TypeError, DomainError):
+                continue
+            timestamp = metadata.get("created_at")
+            created_at = None
+            if type(timestamp) in (int, float):
+                with contextlib.suppress(ValueError, OverflowError, OSError):
+                    created_at = datetime.fromtimestamp(timestamp, UTC)
+            result.append(DossierSummary(str(dossier), str(label), created_at))
+        return result
+
+    def _initialize_dossier_sync(
+        self, identity: ExecutionIdentity, label: DossierLabel
+    ) -> DossierId:
         dossiers_dir = self._dossiers_dir(identity)
         dossiers_dir.mkdir(parents=True, exist_ok=True)
         for _ in range(_MAX_DOSSIER_CREATE_ATTEMPTS):
@@ -101,7 +181,7 @@ class LocalReportStore:
             return dossier_id
         raise StorageIntegrityError("Could not allocate a unique dossier id.")
 
-    def write_report(
+    def _write_report_sync(
         self,
         identity: ExecutionIdentity,
         dossier_id: DossierId,
@@ -130,7 +210,7 @@ class LocalReportStore:
             self._atomic_write_bytes(target, report_bytes)
         return ReportSummary(relative_path=path.value, byte_size=len(report_bytes))
 
-    def read_report(
+    def _read_report_sync(
         self,
         identity: ExecutionIdentity,
         dossier_id: DossierId,
@@ -140,9 +220,9 @@ class LocalReportStore:
         target = self._safe_join(dossier_dir, *path.segments)
         if target.is_symlink() or not target.is_file():
             raise ReportNotFoundError(f"Report not found: {path.value!r}")
-        return ReportContent(target.read_text(encoding="utf-8"))
+        return ReportContent(target.read_bytes().decode("utf-8"))
 
-    def list_reports(
+    def _list_reports_sync(
         self,
         identity: ExecutionIdentity,
         dossier_id: DossierId,

@@ -47,5 +47,13 @@ class ReportQuotaExceededError(DomainError):
     """Raised when a write would exceed a per-report or per-dossier byte quota."""
 
 
+class StorageUnavailableError(DomainError):
+    """Raised when the configured report storage cannot complete an operation."""
+
+
+class StorageConflictError(DomainError):
+    """Raised when a stored artifact conflicts with the requested mutation."""
+
+
 class StorageIntegrityError(DomainError):
     """Raised when storage detects a path escape, symlink, or traversal attempt."""

@@ -28,3 +28,4 @@ class ReportSummary:
 
     relative_path: str
     byte_size: int
+    url: str = ""

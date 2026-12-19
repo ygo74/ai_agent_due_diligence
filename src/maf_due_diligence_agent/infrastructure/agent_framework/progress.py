@@ -31,6 +31,7 @@ _TOOL_LABELS = {
     "write_report": "Écriture d’un rapport",
     "read_report": "Lecture d’un rapport",
     "list_reports": "Liste des rapports",
+    "list_dossiers": "Liste des dossiers autorisés",
     "google_web_search": "Recherche publique",
     "web_fetch": "Consultation d’une source publique",
 }
@@ -42,6 +43,7 @@ _TOOL_ICONS = {
     "write_report": "📝",
     "read_report": "📖",
     "list_reports": "📁",
+    "list_dossiers": "📁",
     "google_web_search": "🔎",
     "web_fetch": "🌐",
 }

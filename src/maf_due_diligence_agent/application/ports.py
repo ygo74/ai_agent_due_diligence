@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from ..domain.dossier import DossierId, DossierLabel, RelativeReportPath
+from ..domain.dossier import DossierId, DossierLabel, DossierSummary, RelativeReportPath
 from ..domain.execution import ExecutionIdentity
 from ..domain.report import ReportContent, ReportSummary
 
@@ -17,11 +17,17 @@ from ..domain.report import ReportContent, ReportSummary
 class ReportStorePort(Protocol):
     """Persistence boundary for dossiers and the Markdown reports inside them."""
 
-    def initialize_dossier(self, identity: ExecutionIdentity, label: DossierLabel) -> DossierId:
+    async def list_dossiers(self, identity: ExecutionIdentity) -> list[DossierSummary]:
+        """List only dossiers owned by the execution identity."""
+        ...
+
+    async def initialize_dossier(
+        self, identity: ExecutionIdentity, label: DossierLabel
+    ) -> DossierId:
         """Create a new, empty dossier isolated to ``identity`` and return its id."""
         ...
 
-    def write_report(
+    async def write_report(
         self,
         identity: ExecutionIdentity,
         dossier_id: DossierId,
@@ -31,7 +37,7 @@ class ReportStorePort(Protocol):
         """Atomically write (or overwrite) a report inside an existing dossier."""
         ...
 
-    def read_report(
+    async def read_report(
         self,
         identity: ExecutionIdentity,
         dossier_id: DossierId,
@@ -40,7 +46,7 @@ class ReportStorePort(Protocol):
         """Read a report's Markdown content from an existing dossier."""
         ...
 
-    def list_reports(
+    async def list_reports(
         self,
         identity: ExecutionIdentity,
         dossier_id: DossierId,

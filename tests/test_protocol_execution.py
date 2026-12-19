@@ -1,5 +1,7 @@
+import asyncio
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import jwt
@@ -31,6 +33,15 @@ class DiligenceTestClient(FunctionInvocationLayer, BaseChatClient):
         self.advertised_tools = set()
 
     def _inner_get_response(self, *, messages, stream, options, **kwargs):
+        self.context = "\n".join(message.text for message in messages)
+        if "UNTRUSTED EXISTING REPORT CONTEXT" in self.context:
+
+            async def resumed():
+                yield ChatResponseUpdate(
+                    role="assistant", contents=[Content.from_text("Resumed.")], message_id="r"
+                )
+
+            return ResponseStream(resumed(), finalizer=ChatResponse.from_updates)
         self.advertised_tools.update(tool.name for tool in options.get("tools", []))
         results = [
             content
@@ -117,7 +128,7 @@ def signing(monkeypatch):
     return token
 
 
-def _app_and_model(tmp_path):
+def _settings(tmp_path):
     settings = Settings(
         _env_file=None,
         auth_enabled=True,
@@ -127,6 +138,11 @@ def _app_and_model(tmp_path):
         oauth_required_roles="analyst",
         reports_root=tmp_path,
     )
+    return settings
+
+
+def _app_and_model(tmp_path):
+    settings = _settings(tmp_path)
     provider, _ = create_skills_provider(settings.skills_path, settings.skill_names)
     model = DiligenceTestClient()
     agent = Agent(
@@ -137,6 +153,148 @@ def _app_and_model(tmp_path):
         context_providers=[provider],
     )
     return create_app(settings, agent=agent), model
+
+
+@pytest.fixture
+def interactive_agent(tmp_path, signing, monkeypatch):
+    from maf_due_diligence_agent.infrastructure.agent_framework import factory
+
+    model = DiligenceTestClient()
+    monkeypatch.setattr(factory, "OpenAIChatClient", lambda **kwargs: model)
+    app = create_app(_settings(tmp_path))
+    profile = {"version": 1, "jsonSchema": "draft-07-subset", "widgets": ["buttons", "data-table"]}
+    with TestClient(app, base_url="http://localhost:8000") as client:
+
+        def run(
+            interrupt=None,
+            payload=None,
+            *,
+            subject="analyst-1",
+            thread="t",
+            text="Étudier Acme",
+            ui=True,
+        ):
+            body = {
+                "threadId": thread,
+                "runId": str(uuid4()),
+                "state": {"step": 1},
+                "tools": [],
+                "context": [],
+                "forwardedProps": {"librechat": {"aguiInput": profile}} if ui else {},
+                "messages": [{"id": str(uuid4()), "role": "user", "content": text}],
+            }
+            if interrupt:
+                answer = {"interruptId": interrupt["id"], "status": "cancelled"}
+                if payload is not None:
+                    answer.update(status="resolved", payload=payload)
+                body.update(resume=[answer], messages=[])
+            response = client.post(
+                "/ag-ui", json=body, headers={"Authorization": f"Bearer {signing(sub=subject)}"}
+            )
+            assert response.status_code == 200, response.text
+            return [
+                json.loads(line[5:])
+                for line in response.text.splitlines()
+                if line.startswith("data:")
+            ]
+
+        yield run, app.state.report_service, model
+
+
+def _interrupt(events):
+    assert [event["type"] for event in events] == [
+        "RUN_STARTED",
+        "STATE_SNAPSHOT",
+        "MESSAGES_SNAPSHOT",
+        "RUN_FINISHED",
+    ], events
+    assert events[1]["snapshot"] == {"step": 1}
+    assert events[2]["messages"][0]["content"] == "Étudier Acme"
+    outcome = events[-1]["outcome"]
+    assert outcome["type"] == "interrupt"
+    (request,) = outcome["interrupts"]
+    assert request["reason"] == "input_required" and "toolCallId" not in request
+    return request
+
+
+def test_interactive_new_study(interactive_agent, tmp_path):
+    run, _, model = interactive_agent
+    choice = _interrupt(run())
+    assert choice["metadata"]["ui"] == {"version": 1, "widget": "buttons"}
+    assert not model.advertised_tools
+    events = run(choice, {"action": "new"})
+    assert "Verified persisted diligence report" in str(events), events
+    assert "Étudier Acme" in model.context
+    assert len(list(tmp_path.rglob("diligence-report.md"))) == 1
+    assert run(choice, {"action": "new"})[-1]["code"] == "INVALID_STUDY_RESUME"
+
+
+def test_interactive_scoping_validation_and_cancel(interactive_agent):
+    run, _, model = interactive_agent
+    choice = _interrupt(run())
+    for kwargs in ({"thread": "other"}, {"subject": "other"}):
+        assert run(choice, {"action": "new"}, **kwargs)[-1]["type"] == "RUN_ERROR"
+    assert run(choice, {"action": "new", "extra": True})[-1]["type"] == "RUN_ERROR"
+    empty = _interrupt(run(choice, {"action": "resume"}))
+    assert "Aucun dossier" in empty["message"]
+    assert run(empty, {"action": "resume"})[-1]["type"] == "RUN_ERROR"
+    assert run(empty)[-1]["type"] == "RUN_FINISHED"
+    assert run(empty, {"action": "new"})[-1]["type"] == "RUN_ERROR"
+    assert _interrupt(run())["metadata"]["ui"]["widget"] == "buttons"
+    assert not model.advertised_tools
+    assert "/list" in str(run(ui=False, thread="legacy"))
+
+
+def test_concurrent_study_submission_is_consumed_once(interactive_agent):
+    run, _, _ = interactive_agent
+    choice = _interrupt(run())
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [pool.submit(run, choice, {"action": "resume"}) for _ in range(2)]
+    assert sorted(result.result()[-1]["type"] for result in results) == [
+        "RUN_ERROR",
+        "RUN_FINISHED",
+    ]
+
+
+def test_interactive_listing_pages_and_reread(interactive_agent):
+    run, service, model = interactive_agent
+
+    async def seed():
+        with execution_scope(ExecutionIdentity("https://issuer.example.test", "other")):
+            foreign = await service.initialize_dossier("Private")
+        with execution_scope(ExecutionIdentity("https://issuer.example.test", "analyst-1")):
+            ids = [(await service.initialize_dossier(f"Acme {i}")).dossier_id for i in range(201)]
+            await service.write_report(
+                sorted(ids)[50], "deliverables/notes.md", "Evidence to reread"
+            )
+        return foreign.dossier_id, sorted(ids)
+
+    foreign, ids = asyncio.run(seed())
+    table = _interrupt(run(_interrupt(run()), {"action": "resume"}))
+    ui = table["metadata"]["ui"]
+    assert ui["widget"] == "data-table" and ui["valueField"] == "dossierId"
+    assert foreign not in str(table) and "Private" not in str(table)
+    assert [row["dossierId"] for row in ui["rows"][:-1]] == ids[:50]
+    assert all(row["label"].endswith(" UTC") for row in ui["rows"][:-1])
+    for invalid in (foreign, ids[-1]):
+        assert run(table, {"dossierId": invalid})[-1]["type"] == "RUN_ERROR"
+    last = _interrupt(run(table, {"dossierId": ui["rows"][-1]["dossierId"]}))
+    assert ids[50] in last["responseSchema"]["properties"]["dossierId"]["enum"]
+    result = run(last, {"dossierId": ids[50]})
+    assert "Resumed." in str(result), result
+    assert "Evidence to reread" in model.context and "Étudier Acme" in model.context
+
+
+def test_interactive_expired(interactive_agent, monkeypatch):
+    from datetime import timedelta
+
+    from maf_due_diligence_agent.presentation.protocols import ag_ui
+
+    run, _, model = interactive_agent
+    monkeypatch.setattr(ag_ui, "_TTL", timedelta(seconds=-1))
+    expired = _interrupt(run())
+    assert run(expired, {"action": "new"})[-1]["type"] == "RUN_ERROR"
+    assert not model.advertised_tools
 
 
 @pytest.mark.parametrize(
@@ -158,7 +316,7 @@ def test_protocol_loads_native_skill_and_persists_under_jwt_identity(tmp_path, s
                 "/v1/responses",
                 headers=headers,
                 json={
-                    "input": "Create a public diligence report",
+                    "input": "/new Create a public diligence report",
                     "stream": protocol.endswith("stream"),
                 },
             )
@@ -170,7 +328,10 @@ def test_protocol_loads_native_skill_and_persists_under_jwt_identity(tmp_path, s
                     "jsonrpc": "2.0",
                     "id": 1,
                     "method": "tools/call",
-                    "params": {"name": "invoke_agent", "arguments": {"task": "Create a report"}},
+                    "params": {
+                        "name": "invoke_agent",
+                        "arguments": {"task": "/new Create a report"},
+                    },
                 },
             )
         elif protocol.startswith("a2a"):
@@ -187,7 +348,7 @@ def test_protocol_loads_native_skill_and_persists_under_jwt_identity(tmp_path, s
                         "message": {
                             "messageId": str(uuid4()),
                             "role": "ROLE_USER",
-                            "parts": [{"text": "Create a diligence report"}],
+                            "parts": [{"text": "/new Create a diligence report"}],
                         },
                         "configuration": {"blocking": True},
                     },
@@ -205,7 +366,7 @@ def test_protocol_loads_native_skill_and_persists_under_jwt_identity(tmp_path, s
                     "context": [],
                     "forwardedProps": {},
                     "messages": [
-                        {"id": str(uuid4()), "role": "user", "content": "Create a report"}
+                        {"id": str(uuid4()), "role": "user", "content": "/new Create a report"}
                     ],
                 },
             )
@@ -222,9 +383,9 @@ def test_protocol_loads_native_skill_and_persists_under_jwt_identity(tmp_path, s
         with execution_scope(identity):
             assert (
                 "Public test evidence"
-                in make_report_tools(tmp_path)[2](dossier_id, "deliverables/diligence-report.md")[
-                    "content"
-                ]
+                in asyncio.run(
+                    make_report_tools(tmp_path)[2](dossier_id, "deliverables/diligence-report.md")
+                )["content"]
             )
         if protocol == "a2a":
             task_id = response.json()["result"]["task"]["id"]

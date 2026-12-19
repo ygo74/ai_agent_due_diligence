@@ -8,16 +8,20 @@ from agent_framework_hosting import AgentState
 from fastapi import Depends, FastAPI
 from starlette.routing import Mount
 
+from ..application.service import ReportService
 from ..infrastructure.agent_framework.factory import create_agent
-from ..infrastructure.agent_framework.report_tools import make_report_tools
+from ..infrastructure.agent_framework.report_tools import report_tools_for_service
 from ..infrastructure.config.settings import Settings
 from ..infrastructure.search.mcp import PublicResearchGateway
 from ..infrastructure.security.oauth import OAuth2ResourceServer
 from ..infrastructure.skills.provider import create_skills_provider
+from ..presentation.http.reports import reports_router
 from ..presentation.http.security import OAuthMiddleware, authorization_scope, require_principal
 from ..presentation.protocols.a2a import create_a2a_application
+from ..presentation.protocols.ag_ui import StudyAGUIAgent
 from ..presentation.protocols.mcp import create_mcp_application
 from ..presentation.protocols.responses import responses_router
+from .report_store import create_report_store, report_store_lifespan
 
 
 def create_app(settings: Settings | None = None, *, agent: Agent | None = None) -> FastAPI:
@@ -28,12 +32,16 @@ def create_app(settings: Settings | None = None, *, agent: Agent | None = None) 
         provider, metadata = create_skills_provider(settings.skills_path, settings.skill_names)
         providers.append(provider)
     research = PublicResearchGateway(settings)
-    report_tools = make_report_tools(
-        settings.reports_root, settings.max_report_bytes, settings.max_dossier_bytes
-    )
-    agent = agent or create_agent(
-        settings, tools=[*report_tools, *research.tools()], context_providers=providers
-    )
+    report_store = create_report_store(settings)
+    report_service = ReportService(report_store)
+    report_tools = report_tools_for_service(report_service, require_study_choice=True)
+    if agent is None:
+        agent = create_agent(
+            settings,
+            tools=[*report_tools, *research.tools()],
+            context_providers=providers,
+            report_service=report_service,
+        )
     agent_state = AgentState(agent)
     resource_server = OAuth2ResourceServer(settings)
     mcp_app = create_mcp_application(agent, settings.public_base_url)
@@ -49,16 +57,17 @@ def create_app(settings: Settings | None = None, *, agent: Agent | None = None) 
             mcp_mount.app = mcp_app
         mcp_started = True
         await resource_server.startup()
-        try:
-            await research.connect()
-            if not a2a_mounted:
-                a2a_app = await create_a2a_application(agent, settings, metadata)
-                app.mount("/a2a", a2a_app, name="a2a")
-                a2a_mounted = True
-            async with mcp_app.router.lifespan_context(mcp_app):
-                yield
-        finally:
-            await research.close()
+        async with report_store_lifespan(report_store):
+            try:
+                await research.connect()
+                if not a2a_mounted:
+                    a2a_app = await create_a2a_application(agent, settings, metadata)
+                    app.mount("/a2a", a2a_app, name="a2a")
+                    a2a_mounted = True
+                async with mcp_app.router.lifespan_context(mcp_app):
+                    yield
+            finally:
+                await research.close()
 
     app = FastAPI(
         title=settings.app_name,
@@ -70,6 +79,8 @@ def create_app(settings: Settings | None = None, *, agent: Agent | None = None) 
     app.state.agent_state = agent_state
     app.state.skill_metadata = metadata
     app.state.report_tools = report_tools
+    app.state.report_store = report_store
+    app.state.report_service = report_service
     app.state.research = research
 
     @app.get("/", include_in_schema=False)
@@ -93,6 +104,7 @@ def create_app(settings: Settings | None = None, *, agent: Agent | None = None) 
             "oauth_enabled": settings.auth_enabled,
         }
 
+    app.include_router(reports_router(report_service))
     app.include_router(
         responses_router(
             agent,
@@ -103,7 +115,7 @@ def create_app(settings: Settings | None = None, *, agent: Agent | None = None) 
     )
     add_agent_framework_fastapi_endpoint(
         app,
-        agent,
+        StudyAGUIAgent(agent, report_service),
         path="/ag-ui",
         dependencies=[Depends(require_principal)],
         authorization_scope_resolver=authorization_scope,

@@ -35,11 +35,16 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from ...application.service import ReportService
+from ...application.study_workflow import StudyWorkflowError
 from ..storage.local_store import LocalReportStore
+from .report_manifest import record_reports
+from .study_workflow import require_workflow
 
 
-def report_tools_for_service(service: ReportService) -> list[Any]:
-    """Build the four report tool callables bound to ``service``.
+def report_tools_for_service(
+    service: ReportService, *, require_study_choice: bool = False
+) -> list[Any]:
+    """Build five async report tool callables bound to ``service``.
 
     Returns a list of plain functions suitable for an Agent Framework
     ``tools=[...]`` argument (or any other MAF entry point that accepts
@@ -49,15 +54,32 @@ def report_tools_for_service(service: ReportService) -> list[Any]:
     * ``write_report(dossier_id: str, relative_path: str, content: str) -> dict``
     * ``read_report(dossier_id: str, relative_path: str) -> dict[str, str]``
     * ``list_reports(dossier_id: str) -> dict[str, object]``
+    * ``list_dossiers(limit: int = 20, cursor: str = "") -> dict[str, object]``
+
+    Direct callers must await these functions.
     """
 
-    def initialize_dossier(
+    async def initialize_dossier(
         label: Annotated[str, "Optional human-readable label for the new dossier."] = "",
     ) -> dict[str, str]:
         """Create a new, isolated dossier for the current caller and return its opaque id."""
-        return service.initialize_dossier(label).as_dict()
+        workflow = require_workflow(require_study_choice=require_study_choice)
+        if workflow is None:
+            return (await service.initialize_dossier(label)).as_dict()
+        workflow.guard.authorize_initialize(workflow.session_key)
+        try:
+            result = (await service.initialize_dossier(label)).as_dict()
+        except BaseException:
+            workflow.guard.release_initialize(workflow.session_key)
+            raise
+        dossier_id = result.get("dossier_id")
+        if not isinstance(dossier_id, str) or not dossier_id:
+            workflow.guard.release_initialize(workflow.session_key)
+            raise StudyWorkflowError("initialize_dossier succeeded but no dossier id was returned.")
+        workflow.guard.record_initialize(workflow.session_key, dossier_id)
+        return result
 
-    def write_report(
+    async def write_report(
         dossier_id: Annotated[str, "Opaque dossier id returned by initialize_dossier."],
         relative_path: Annotated[
             str,
@@ -67,22 +89,52 @@ def report_tools_for_service(service: ReportService) -> list[Any]:
         content: Annotated[str, "Markdown content to persist."],
     ) -> dict[str, str | int]:
         """Write (or overwrite) a Markdown report inside an existing dossier."""
-        return service.write_report(dossier_id, relative_path, content).as_dict()
+        workflow = require_workflow(require_study_choice=require_study_choice)
+        if workflow is not None:
+            workflow.guard.authorize_write(workflow.session_key, dossier_id)
+        result = (await service.write_report(dossier_id, relative_path, content)).as_dict()
+        record_reports(dossier_id, [result])
+        return result
 
-    def read_report(
+    async def read_report(
         dossier_id: Annotated[str, "Opaque dossier id."],
         relative_path: Annotated[str, "Markdown file path to read, e.g. 'raw_findings/notes.md'."],
     ) -> dict[str, str]:
         """Read a Markdown report's content from an existing dossier."""
-        return service.read_report(dossier_id, relative_path).as_dict()
+        workflow = require_workflow(require_study_choice=require_study_choice)
+        if workflow is not None:
+            workflow.guard.authorize_read(workflow.session_key, dossier_id)
+        result = (await service.read_report(dossier_id, relative_path)).as_dict()
+        if workflow is not None:
+            workflow.guard.record_read_report(workflow.session_key, dossier_id, relative_path)
+        return result
 
-    def list_reports(
+    async def list_reports(
         dossier_id: Annotated[str, "Opaque dossier id."],
     ) -> dict[str, object]:
         """List every Markdown report currently stored inside an existing dossier."""
-        return service.list_reports(dossier_id).as_dict()
+        workflow = require_workflow(require_study_choice=require_study_choice)
+        if workflow is not None:
+            workflow.guard.authorize_read(workflow.session_key, dossier_id)
+        result = (await service.list_reports(dossier_id)).as_dict()
+        record_reports(dossier_id, result["reports"])
+        if workflow is not None:
+            workflow.guard.record_list_reports(
+                workflow.session_key,
+                dossier_id,
+                [entry.get("relative_path", "") for entry in result["reports"]],
+            )
+        return result
 
-    return [initialize_dossier, write_report, read_report, list_reports]
+    async def list_dossiers(
+        limit: Annotated[int, "Number of authorized dossiers to return, from 1 to 50."] = 20,
+        cursor: Annotated[str, "Opaque next_cursor returned by a previous listing."] = "",
+    ) -> dict[str, object]:
+        """List the current caller's dossiers for selecting an existing study to resume."""
+        require_workflow(require_study_choice=require_study_choice)
+        return (await service.list_dossiers(limit, cursor)).as_dict()
+
+    return [initialize_dossier, write_report, read_report, list_reports, list_dossiers]
 
 
 def make_report_tools(
@@ -98,7 +150,7 @@ def make_report_tools(
         max_dossier_bytes: Maximum aggregate size, in bytes, of all reports in one dossier.
 
     Returns:
-        The same four-callable list documented in :func:`report_tools_for_service`.
+        The five async callables documented in :func:`report_tools_for_service`.
     """
     store = LocalReportStore(
         Path(root),

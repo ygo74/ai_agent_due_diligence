@@ -1,8 +1,9 @@
 from functools import cached_property
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -33,6 +34,14 @@ class Settings(BaseSettings):
     skills_enabled: bool = True
     skills_path: Path = Path("skills")
     enabled_skills: str = "bank-diligence,architecture-auditor,bank-diligence-orchestrator"
+    report_store: Literal["local", "confluence"] = "local"
+    confluence_mcp_url: str = ""
+    confluence_mcp_token: str = Field(default="", repr=False)
+    confluence_base_url: str = ""
+    confluence_space_key: str = ""
+    confluence_parent_page_id: str = ""
+    confluence_mcp_timeout_seconds: int = Field(default=30, ge=1, le=300)
+    confluence_mcp_max_result_bytes: int = Field(default=10_000_000, gt=0)
     reports_root: Path = Path("data/reports")
     max_report_bytes: int = Field(default=1_000_000, gt=0)
     max_dossier_bytes: int = Field(default=10_000_000, gt=0)
@@ -44,6 +53,31 @@ class Settings(BaseSettings):
     research_url_argument: str = "url"
     research_timeout_seconds: int = Field(default=30, ge=1, le=300)
     research_max_result_chars: int = Field(default=100_000, gt=0)
+
+    @model_validator(mode="after")
+    def validate_report_store(self) -> "Settings":
+        if self.max_report_bytes > self.max_dossier_bytes:
+            raise ValueError("MAX_REPORT_BYTES must not exceed MAX_DOSSIER_BYTES.")
+        if self.report_store == "confluence":
+            url = urlsplit(self.confluence_mcp_url)
+            local = url.hostname in {"localhost", "127.0.0.1", "::1"}
+            if (
+                not url.hostname
+                or url.username is not None
+                or url.password is not None
+                or "#" in self.confluence_mcp_url
+                or url.scheme not in {"http", "https"}
+                or (url.scheme == "http" and not (local and self.environment == "development"))
+            ):
+                raise ValueError("Confluence MCP requires HTTPS, or local HTTP in development.")
+            _ = url.port
+            if (
+                not self.confluence_space_key.strip()
+                or not self.confluence_parent_page_id.isascii()
+                or not self.confluence_parent_page_id.isdigit()
+            ):
+                raise ValueError("Configure CONFLUENCE_SPACE_KEY and CONFLUENCE_PARENT_PAGE_ID.")
+        return self
 
     @property
     def skill_names(self) -> tuple[str, ...]:

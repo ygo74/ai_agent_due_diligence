@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 import secrets
 from dataclasses import dataclass
+from datetime import datetime
 
 from .errors import InvalidDossierIdError, InvalidDossierLabelError, InvalidReportPathError
 
@@ -49,6 +50,15 @@ class DossierId:
 
     def __str__(self) -> str:
         return self.value
+
+
+@dataclass(frozen=True, slots=True)
+class DossierSummary:
+    """A caller-authorized dossier available for resuming an assessment."""
+
+    dossier_id: str
+    label: str
+    created_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)

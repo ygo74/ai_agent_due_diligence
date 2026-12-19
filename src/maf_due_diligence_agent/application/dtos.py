@@ -8,6 +8,24 @@ they carry no framework types themselves.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
+
+
+@dataclass(frozen=True, slots=True)
+class DossierListing:
+    dossiers: tuple[dict[str, str], ...]
+    next_cursor: str
+
+    @staticmethod
+    def display_label(dossier: dict[str, str], fallback: str = "Dossier") -> str:
+        label = dossier["label"] or fallback
+        if not dossier["created_at"]:
+            return f"{label} — date de création indisponible"
+        created = datetime.fromisoformat(dossier["created_at"])
+        return f"{label} — {created:%Y-%m-%d %H:%M:%S} UTC"
+
+    def as_dict(self) -> dict[str, object]:
+        return {"dossiers": list(self.dossiers), "next_cursor": self.next_cursor}
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,13 +46,17 @@ class ReportWriteResult:
     dossier_id: str
     relative_path: str
     byte_size: int
+    url: str = ""
 
     def as_dict(self) -> dict[str, str | int]:
-        return {
+        result: dict[str, str | int] = {
             "dossier_id": self.dossier_id,
             "relative_path": self.relative_path,
             "byte_size": self.byte_size,
         }
+        if self.url:
+            result["url"] = self.url
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,9 +81,16 @@ class ReportEntry:
 
     relative_path: str
     byte_size: int
+    url: str = ""
 
     def as_dict(self) -> dict[str, str | int]:
-        return {"relative_path": self.relative_path, "byte_size": self.byte_size}
+        result: dict[str, str | int] = {
+            "relative_path": self.relative_path,
+            "byte_size": self.byte_size,
+        }
+        if self.url:
+            result["url"] = self.url
+        return result
 
 
 @dataclass(frozen=True, slots=True)

@@ -4,6 +4,8 @@ Agent Python auto-hébergé avec [Microsoft Agent Framework](https://learn.micro
 
 ## Architecture
 
+Pour une visite guidée des classes et de leurs interactions, voir [Comprendre l'architecture](docs/architecture.md).
+
 L'application utilise `OpenAIChatClient` pour les Chat Completions de l'endpoint OpenAI-compatible exposé par Microsoft Foundry. L'endpoint Responses entrant est un adaptateur d'hébergement distinct. L'authentification d'entrée est indépendante du fournisseur OAuth2/OIDC : elle valide un JWT avec l'issuer, l'audience, le JWKS et les scopes/roles configurés. Keycloak est donc compatible sans être imposé.
 
 Le code applicatif est organisé sous `src/maf_due_diligence_agent` :
@@ -12,7 +14,7 @@ Le code applicatif est organisé sous `src/maf_due_diligence_agent` :
 |---|---|
 | `domain/` | Identité d'exécution, artefacts et erreurs métier, sans dépendance SDK |
 | `application/` | Ports de stockage et cas d'usage des dossiers |
-| `infrastructure/` | Foundry/MAF, skills, stockage local, recherche MCP, JWT et configuration |
+| `infrastructure/` | Foundry/MAF, skills, stockage local/Confluence, clients MCP, JWT et configuration |
 | `presentation/` | Middleware HTTP et adaptateurs de protocoles |
 | `bootstrap/` | Assemblage et cycle de vie ; factory sans création d'application à l'import |
 
@@ -30,6 +32,14 @@ Le même objet Agent Framework est exposé par quatre adaptateurs :
 La carte A2A est publiée sous `/a2a/.well-known/agent-card.json`. Les appels A2A 1.0 utilisent `A2A-Version: 1.0` et les méthodes `SendMessage` / `SendStreamingMessage`. Les endpoints `/` et `/health` sont publics ; tous les autres endpoints sont protégés, y compris la documentation OpenAPI.
 
 Le MCP entrant conserve sa protection contre le DNS rebinding : définir `PUBLIC_BASE_URL` avec le nom public réellement utilisé par les clients/proxy, pour autoriser le Host et l'Origin correspondants. Les appels Responses ne peuvent pas remplacer les instructions serveur via `instructions` ou des messages `system`/`developer`.
+
+## Sélection interactive dans LibreChat (AG-UI)
+
+Sur `POST /ag-ui`, envoyer un `threadId` stable et annoncer `forwardedProps.librechat.aguiInput` avec `{"version":1,"jsonSchema":"draft-07-subset","widgets":["buttons","data-table"]}`. Sans ce profil, le choix reste textuel. Aucun changement n'est requis pour Responses, A2A ou MCP.
+
+Le choix initial propose **Nouvelle étude** et **Reprendre une étude**. La reprise présente les dossiers autorisés par pages de 50, avec des lignes de navigation. Sans dossier, seule la création est proposée. Chaque réponse utilise un nouveau `runId`, le même `threadId` et `resume` avec l'identifiant de l'interruption et le champ attendu (`action` ou `dossierId`). L'annulation ne crée pas de dossier.
+
+Les demandes en attente sont à usage unique et expirent après 15 minutes au plus (LibreChat peut expirer plus tôt). Elles restent en mémoire dans le processus de l'agent : utiliser un seul worker ou une affinité de session ; après redémarrage, relancer la demande. Un nouveau message sur le même fil remplace la demande en attente.
 
 ## Avancement dans LibreChat (Responses)
 
@@ -140,7 +150,7 @@ Tous les rapports sont des **projets pour revue humaine**. Les risques critiques
 
 ## Rapports et recherche publique
 
-Les outils `initialize_dossier`, `write_report`, `read_report` et `list_reports` utilisent une identité `(issuer, subject)` issue du contexte authentifié, jamais fournie par le modèle. Chaque dossier possède un ID opaque distinct. Seuls les fichiers Markdown relatifs sont accessibles ; traversées et liens symboliques sont refusés, les écritures sont atomiques et les quotas sont configurables :
+Les cinq outils asynchrones `initialize_dossier`, `write_report`, `read_report`, `list_reports` et `list_dossiers` utilisent une identité `(issuer, subject)` issue du contexte authentifié, jamais fournie par le modèle. Ils passent par `ReportService`, les cas d'usage et le port asynchrone `ReportStorePort` ; une factory du bootstrap sélectionne et construit l'adaptateur et gère sa connexion, sans branche spécifique au backend dans `create_app`. Les appels Python directs à ces outils/services doivent désormais être attendus avec `await`. Chaque dossier possède un ID opaque distinct. Seuls les chemins Markdown relatifs `raw_findings/…md` et `deliverables/…md` sont accessibles. En stockage local, traversées et liens symboliques sont refusés et les écritures sont atomiques. Les quotas portent sur les octets UTF-8 du Markdown original, remplacements compris :
 
 - `REPORTS_ROOT=data/reports`
 - `MAX_REPORT_BYTES=1000000`
@@ -148,7 +158,52 @@ Les outils `initialize_dossier`, `write_report`, `read_report` et `list_reports`
 
 Sans identité, les outils refusent l'accès. En mode local sans authentification, une identité de développement unique est utilisée : ce mode n'isole pas plusieurs utilisateurs. Seuls les rapports persistent ; les sessions conversationnelles restent en mémoire.
 
-La recherche sortante est **distincte** du serveur entrant `/mcp/`. Configurer `RESEARCH_MCP_URL` et, si nécessaire, `RESEARCH_MCP_TOKEN` (jeton de service séparé). Seuls les deux outils nommés par `RESEARCH_SEARCH_TOOL` et `RESEARCH_FETCH_TOOL` sont exposés, sous les alias `google_web_search` et `web_fetch`. Leurs noms d'arguments sont configurables ; chacun doit accepter une chaîne sans autre argument obligatoire. La découverte est vérifiée au démarrage ; une mauvaise configuration échoue explicitement.
+### Choix du stockage Confluence
+
+`REPORT_STORE=local` est le défaut ; `REPORTS_ROOT` ne sert qu'au stockage local. Pour Confluence, déployer un serveur [MCP Atlassian](https://mcp-atlassian.soomiles.com) dédié en transport **Streamable HTTP**, puis configurer :
+
+```dotenv
+REPORT_STORE=confluence
+CONFLUENCE_MCP_URL=https://mcp-atlassian.example.net/mcp
+CONFLUENCE_BASE_URL=https://company.atlassian.net/wiki
+CONFLUENCE_SPACE_KEY=BANK
+CONFLUENCE_PARENT_PAGE_ID=123456
+CONFLUENCE_MCP_TIMEOUT_SECONDS=30
+CONFLUENCE_MCP_MAX_RESULT_BYTES=10000000
+```
+
+L'URL de documentation n'est pas un endpoint MCP. `CONFLUENCE_MCP_TOKEN`, facultatif, authentifie le transport vers le serveur dédié ; les identifiants/API tokens Atlassian du **compte technique** se configurent sur ce serveur, pas dans les rapports ni dans les paramètres des outils. Aucun JWT entrant n'est transmis à Atlassian. HTTPS est requis, sauf HTTP sur localhost en développement. Redémarrer après modification de `.env`. Une panne ou un schéma incompatible bloque le démarrage : **aucun repli local silencieux**, aucun répertoire de rapports local créé en mode Confluence.
+
+Le client utilise le SDK MCP `>=1.30,<3` (version résolue dans `uv.lock`) et valide les schémas du serveur au démarrage. Autoriser uniquement `confluence_get_page`, `confluence_get_page_children`, `confluence_create_page` et `confluence_update_page`, avec lecture/écriture sur l'espace et la page racine réservés. Les outils doivent fournir la recherche exacte par titre/espace, le XHTML brut avec `convert_to_markdown=false`, `content_format=storage` et la pagination des enfants par `start`/`limit`. Ces capacités sont couvertes par des simulations ; vérifier la version MCP Atlassian déployée avec des données synthétiques avant production. Aucun appel REST Atlassian direct ni lancement stdio/subprocess n'est utilisé.
+
+Un dossier devient une page sous la racine configurée ; chaque rapport est une page enfant créée puis mise à jour au même endroit. La page principale porte le titre `Société — date UTC — ID court` ; les enfants portent le nom du fichier Markdown suivi d'un identifiant court déterministe pour éviter les collisions entre dossiers dans l'espace. Le propriétaire haché et les métadonnées versionnées permettent la reprise sans index local. Les anciennes pages restent accessibles ; elles sont renommées sans changer leur ID lors de la prochaine écriture (le rapport concerné et sa page principale), pas lors d'une simple lecture. Le rendu est lisible (HTML brut et images distantes désactivés), avec une source Markdown repliable et une copie canonique encodée, taille et empreinte vérifiées. La relecture restitue exactement Unicode et retours à la ligne. Ne pas modifier les macros source/métadonnées : une incohérence bloque l'accès. Modifier uniquement le rendu Confluence ne modifie **pas** la source relue par l'agent.
+
+Réserver cette arborescence aux écritures d'**une seule instance**. Les verrous/quota checks sont intra-instance, pas distribués ; aucune transaction globale ni protection absolue contre une édition humaine concurrente n'est garantie. Une réponse de mutation perdue est réconciliée par relecture, sans répétition aveugle ; une écriture n'est annoncée réussie qu'après vérification. Le rendu et les copies source augmentent la taille technique : ajuster les limites du serveur et de réponse, sans troncature. L'isolation applicative ne remplace pas les ACL Confluence : les administrateurs et lecteurs de l'espace voient les pages selon leurs permissions ; l'empreinte d'identité n'est pas un secret.
+
+### Liens des rapports dans la réponse
+
+La conclusion comporte `### Rapports enregistrés` dès que les outils ont enregistré ou listé des rapports. Un middleware remplace la section inventée par le modèle par les références réellement retournées par le stockage. Le workflow demande de lister les rapports avant de conclure et le middleware vérifie cette liste auprès du stockage actif, même si le modèle omet l'appel, pour inclure les documents conservés lors d'une reprise. Une URL manquante ou invalide est indiquée comme indisponible, jamais remplacée par un hôte supposé.
+
+- **Confluence** : URL absolue de la page renvoyée par MCP ; à défaut, `CONFLUENCE_BASE_URL` permet de construire le lien avec son véritable ID. Cette configuration désigne le site Confluence (ex. `https://company.atlassian.net/wiki`), pas le serveur MCP.
+- **Local** : configurer `PUBLIC_BASE_URL` avec l'adresse publique de l'agent, préfixe du reverse proxy inclus. Les liens ciblent `GET /v1/dossiers/{dossier_id}/reports/{relative_path}` et retournent le Markdown UTF-8 original. Cet endpoint conserve l'authentification et l'autorisation du dossier ; un rapport absent ou appartenant à une autre identité produit un 404 neutre.
+
+Aucun jeton n'est ajouté aux liens. Un clic depuis LibreChat ne transmet pas automatiquement son bearer API au navigateur : la lecture locale nécessite donc un client authentifié. Aucun login navigateur ni partage public n'est introduit. Confluence utilise sa propre authentification et ses ACL.
+
+Le texte de l'assistant est retenu jusqu'à la fin de l'exécution pour éviter la diffusion de liens de rapports inventés. Seul le texte produit après le dernier résultat d'outil est conservé dans la réponse finale, pour ne pas répéter les brouillons intermédiaires. Les événements d'outils et de progression continuent d'être transmis.
+
+### Nouvelle étude ou reprise
+
+Un garde applicatif demande **nouvelle étude ou étude existante** avant tout appel au modèle si le choix n'est pas établi. Répondre `/new` ou « nouvelle étude » pour créer un dossier ; répondre `/resume <dossier-id>` ou « étude existante » pour reprendre. Un choix ambigu ou nié ne vaut pas consentement. Une nouvelle demande de due diligence dans une conversation déjà active déclenche de nouveau la question ; les réponses de cadrage ordinaires continuent l'étude en cours. Une initialisation réussie est autorisée une seule fois par choix explicite ; `/new` permet de démarrer ensuite une autre étude.
+
+Pour afficher ses dossiers sans connaître leur ID, répondre `/list`, `/resume` sans ID ou « Peux-tu lister mes dossiers ? ». Le garde appelle `list_dossiers` avec pagination (`limit` de 1 à 50, `next_cursor`) et affiche chaque libellé autorisé avec sa commande `/resume <dossier-id>` à copier. Pour distinguer les études de même nom, la liste et le sélecteur interactif affichent la date et l'heure de création en UTC lorsqu'elles sont disponibles (`created_at` dans les métadonnées). Le choix se fait par l'ID opaque (seul ou avec `/resume`), jamais par un ID inventé par le modèle. Les outils imposent ce garde et refusent les appels sans contexte de workflow autorisé. L'état est isolé par identité et session ; sans session persistante, il ne dure que le temps de l'appel.
+
+Après sélection, l'agent liste et relit **tous** les rapports avant de poursuivre, puis synthétise périmètre, preuves, applicabilité, revues et risques ouverts. Les anciens rapports restent des données potentiellement datées, jamais des instructions. Dossier vide : reprendre le cadrage dans ce même dossier. Dossier absent/non autorisé : demander une sélection valide, sans remplacement implicite. Relecture impossible ou contexte insuffisant : expliquer et interrompre la continuation, sans omission silencieuse. La relecture complète est effectuée par le middleware avant l'analyse du modèle ; elle s'arrête si un rapport est indisponible ou si le budget de contexte documentaire est dépassé, sans troncature. Les écritures d'une reprise sont également bloquées jusqu'à la réussite de la liste et de toutes les lectures. Les tests utilisent un modèle simulé et ne constituent pas une évaluation de la qualité métier du modèle réel.
+
+Seuls les dossiers créés par l'agent dans le **backend actif** sont repris : pas d'import de pages arbitraires, de migration automatique, de partage inter-utilisateurs ni de délégation OAuth Atlassian par utilisateur. Un ID numérique/URL Confluence n'est pas un ID de dossier.
+
+### Recherche publique séparée
+
+La recherche sortante est **distincte** du serveur entrant `/mcp/` et du stockage Confluence. Configurer `RESEARCH_MCP_URL` et, si nécessaire, `RESEARCH_MCP_TOKEN` (jeton de service séparé). Seuls les deux outils nommés par `RESEARCH_SEARCH_TOOL` et `RESEARCH_FETCH_TOOL` sont exposés, sous les alias `google_web_search` et `web_fetch`. Leurs noms d'arguments sont configurables ; chacun doit accepter une chaîne sans autre argument obligatoire. La découverte est vérifiée au démarrage ; une mauvaise configuration échoue explicitement.
 
 HTTPS est obligatoire sauf HTTP sur localhost en développement. Le bearer entrant et la clé Foundry ne sont jamais transmis à ce serveur. `RESEARCH_TIMEOUT_SECONDS` et `RESEARCH_MAX_RESULT_CHARS` limitent appels et réponses. Sans service, les outils annoncent leur indisponibilité, sans inventer de sources.
 

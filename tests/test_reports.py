@@ -12,7 +12,6 @@ and atomic/concurrent/quota-respecting writes.
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import os
 from pathlib import Path
 
@@ -49,7 +48,7 @@ def _identity(subject: str, issuer: str = ISSUER) -> ExecutionIdentity:
 
 
 def _tools(root: Path, **quotas: int):
-    return make_report_tools(root, **quotas)
+    return make_report_tools(root, **quotas)[:4]
 
 
 # ---------------------------------------------------------------------------
@@ -57,21 +56,21 @@ def _tools(root: Path, **quotas: int):
 # ---------------------------------------------------------------------------
 
 
-def test_report_persists_after_service_recreation(tmp_path: Path) -> None:
+async def test_report_persists_after_service_recreation(tmp_path: Path) -> None:
     identity = _identity("user-1")
 
     init_d, write_r, read_r, list_r = _tools(tmp_path)
     with execution_scope(identity):
-        dossier_id = init_d("due diligence 2026")["dossier_id"]
-        write_r(dossier_id, "deliverables/summary.md", "# Summary\n")
+        dossier_id = (await init_d("due diligence 2026"))["dossier_id"]
+        (await write_r(dossier_id, "deliverables/summary.md", "# Summary\n"))
 
     # Recreate the store and service (and therefore the tools) from scratch,
     # pointed at the same root, simulating a process restart.
     init_d2, write_r2, read_r2, list_r2 = _tools(tmp_path)
     with execution_scope(identity):
-        read_back = read_r2(dossier_id, "deliverables/summary.md")
+        read_back = await read_r2(dossier_id, "deliverables/summary.md")
         assert read_back["content"] == "# Summary\n"
-        listing = list_r2(dossier_id)
+        listing = await list_r2(dossier_id)
         assert listing["reports"] == [{"relative_path": "deliverables/summary.md", "byte_size": 10}]
 
 
@@ -80,51 +79,55 @@ def test_report_persists_after_service_recreation(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_same_identity_may_hold_multiple_independent_dossiers(tmp_path: Path) -> None:
+async def test_same_identity_may_hold_multiple_independent_dossiers(tmp_path: Path) -> None:
     init_d, write_r, read_r, list_r = _tools(tmp_path)
     identity = _identity("user-1")
     with execution_scope(identity):
-        dossier_a = init_d("alpha")["dossier_id"]
-        dossier_b = init_d("beta")["dossier_id"]
+        dossier_a = (await init_d("alpha"))["dossier_id"]
+        dossier_b = (await init_d("beta"))["dossier_id"]
         assert dossier_a != dossier_b
 
-        write_r(dossier_a, "raw_findings/a.md", "alpha content")
-        write_r(dossier_b, "raw_findings/b.md", "beta content")
+        (await write_r(dossier_a, "raw_findings/a.md", "alpha content"))
+        (await write_r(dossier_b, "raw_findings/b.md", "beta content"))
 
-        assert read_r(dossier_a, "raw_findings/a.md")["content"] == "alpha content"
-        assert read_r(dossier_b, "raw_findings/b.md")["content"] == "beta content"
-        assert [e["relative_path"] for e in list_r(dossier_a)["reports"]] == ["raw_findings/a.md"]
-        assert [e["relative_path"] for e in list_r(dossier_b)["reports"]] == ["raw_findings/b.md"]
+        assert (await read_r(dossier_a, "raw_findings/a.md"))["content"] == "alpha content"
+        assert (await read_r(dossier_b, "raw_findings/b.md"))["content"] == "beta content"
+        assert [e["relative_path"] for e in (await list_r(dossier_a))["reports"]] == [
+            "raw_findings/a.md"
+        ]
+        assert [e["relative_path"] for e in (await list_r(dossier_b))["reports"]] == [
+            "raw_findings/b.md"
+        ]
 
 
-def test_different_subjects_same_issuer_are_isolated(tmp_path: Path) -> None:
+async def test_different_subjects_same_issuer_are_isolated(tmp_path: Path) -> None:
     init_d, write_r, read_r, list_r = _tools(tmp_path)
 
     with execution_scope(_identity("user-1")):
-        dossier_id = init_d("private")["dossier_id"]
-        write_r(dossier_id, "deliverables/secret.md", "top secret")
+        dossier_id = (await init_d("private"))["dossier_id"]
+        (await write_r(dossier_id, "deliverables/secret.md", "top secret"))
 
     with execution_scope(_identity("user-2")):
         with pytest.raises(DossierNotFoundError):
-            read_r(dossier_id, "deliverables/secret.md")
+            (await read_r(dossier_id, "deliverables/secret.md"))
         with pytest.raises(DossierNotFoundError):
-            list_r(dossier_id)
+            (await list_r(dossier_id))
         with pytest.raises(DossierNotFoundError):
-            write_r(dossier_id, "deliverables/secret.md", "overwritten")
+            (await write_r(dossier_id, "deliverables/secret.md", "overwritten"))
 
 
-def test_different_issuers_same_subject_are_isolated(tmp_path: Path) -> None:
+async def test_different_issuers_same_subject_are_isolated(tmp_path: Path) -> None:
     init_d, write_r, read_r, _list_r = _tools(tmp_path)
 
     with execution_scope(_identity("shared-subject", issuer="https://issuer-one.test")):
-        dossier_id = init_d("issuer one")["dossier_id"]
-        write_r(dossier_id, "deliverables/notes.md", "issuer one notes")
+        dossier_id = (await init_d("issuer one"))["dossier_id"]
+        (await write_r(dossier_id, "deliverables/notes.md", "issuer one notes"))
 
     with (
         execution_scope(_identity("shared-subject", issuer="https://issuer-two.test")),
         pytest.raises(DossierNotFoundError),
     ):
-        read_r(dossier_id, "deliverables/notes.md")
+        (await read_r(dossier_id, "deliverables/notes.md"))
 
 
 def test_hashed_identity_key_depends_on_both_issuer_and_subject() -> None:
@@ -148,16 +151,16 @@ def test_current_execution_identity_fails_without_scope() -> None:
         current_execution_identity()
 
 
-def test_tools_deny_calls_outside_execution_scope(tmp_path: Path) -> None:
+async def test_tools_deny_calls_outside_execution_scope(tmp_path: Path) -> None:
     init_d, write_r, read_r, list_r = _tools(tmp_path)
     with pytest.raises(MissingExecutionIdentityError):
-        init_d("no context")
+        (await init_d("no context"))
     with pytest.raises(MissingExecutionIdentityError):
-        write_r("whatever", "deliverables/x.md", "content")
+        (await write_r("whatever", "deliverables/x.md", "content"))
     with pytest.raises(MissingExecutionIdentityError):
-        read_r("whatever", "deliverables/x.md")
+        (await read_r("whatever", "deliverables/x.md"))
     with pytest.raises(MissingExecutionIdentityError):
-        list_r("whatever")
+        (await list_r("whatever"))
 
 
 def test_execution_scope_restores_previous_binding_on_exit_and_on_error() -> None:
@@ -240,14 +243,14 @@ def test_relative_report_path_accepts_well_formed_values() -> None:
     assert path.segments == ("deliverables", "sub", "summary.md")
 
 
-def test_write_report_tool_rejects_traversal_and_leaves_no_trace(tmp_path: Path) -> None:
+async def test_write_report_tool_rejects_traversal_and_leaves_no_trace(tmp_path: Path) -> None:
     init_d, write_r, _read_r, _list_r = _tools(tmp_path)
     with execution_scope(_identity("user-1")):
-        dossier_id = init_d("demo")["dossier_id"]
+        dossier_id = (await init_d("demo"))["dossier_id"]
         with pytest.raises(InvalidReportPathError):
-            write_r(dossier_id, "../../outside.md", "malicious")
+            (await write_r(dossier_id, "../../outside.md", "malicious"))
         with pytest.raises(InvalidReportPathError):
-            write_r(dossier_id, "deliverables\\..\\..\\outside.md", "malicious")
+            (await write_r(dossier_id, "deliverables\\..\\..\\outside.md", "malicious"))
     escaped = tmp_path.parent / "outside.md"
     assert not escaped.exists()
 
@@ -265,7 +268,7 @@ def _symlink_or_skip(link_path: Path, target: Path, *, target_is_directory: bool
         pytest.skip("Symlink creation is not permitted in this environment.")
 
 
-def test_symlinked_dossier_area_is_rejected(tmp_path: Path) -> None:
+async def test_symlinked_dossier_area_is_rejected(tmp_path: Path) -> None:
     root = tmp_path / "root"
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -274,7 +277,7 @@ def test_symlinked_dossier_area_is_rejected(tmp_path: Path) -> None:
     identity = _identity("user-1")
 
     with execution_scope(identity):
-        dossier_id = service.initialize_dossier("demo").dossier_id
+        dossier_id = (await service.initialize_dossier("demo")).dossier_id
 
     dossier_dir = store.root / "identities" / identity.hashed_key / "dossiers" / dossier_id
     deliverables_dir = dossier_dir / "deliverables"
@@ -282,11 +285,11 @@ def test_symlinked_dossier_area_is_rejected(tmp_path: Path) -> None:
     _symlink_or_skip(deliverables_dir, outside, target_is_directory=True)
 
     with execution_scope(identity), pytest.raises(StorageIntegrityError):
-        service.write_report(dossier_id, "deliverables/evil.md", "payload")
+        (await service.write_report(dossier_id, "deliverables/evil.md", "payload"))
     assert not any(outside.iterdir())
 
 
-def test_symlinked_report_file_is_not_followed(tmp_path: Path) -> None:
+async def test_symlinked_report_file_is_not_followed(tmp_path: Path) -> None:
     root = tmp_path / "root"
     outside_secret = tmp_path / "secret.md"
     outside_secret.write_text("do-not-leak", encoding="utf-8")
@@ -295,7 +298,7 @@ def test_symlinked_report_file_is_not_followed(tmp_path: Path) -> None:
     identity = _identity("user-1")
 
     with execution_scope(identity):
-        dossier_id = service.initialize_dossier("demo").dossier_id
+        dossier_id = (await service.initialize_dossier("demo")).dossier_id
 
     dossier_dir = store.root / "identities" / identity.hashed_key / "dossiers" / dossier_id
     link_path = dossier_dir / "deliverables" / "linked.md"
@@ -303,8 +306,8 @@ def test_symlinked_report_file_is_not_followed(tmp_path: Path) -> None:
 
     with execution_scope(identity):
         with pytest.raises(StorageIntegrityError):
-            service.read_report(dossier_id, "deliverables/linked.md")
-        listing = service.list_reports(dossier_id)
+            (await service.read_report(dossier_id, "deliverables/linked.md"))
+        listing = await service.list_reports(dossier_id)
     assert listing.reports == ()
 
 
@@ -313,13 +316,13 @@ def test_symlinked_report_file_is_not_followed(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_write_is_atomic_and_leaves_no_temp_files(tmp_path: Path) -> None:
+async def test_write_is_atomic_and_leaves_no_temp_files(tmp_path: Path) -> None:
     init_d, write_r, read_r, _list_r = _tools(tmp_path)
     with execution_scope(_identity("user-1")):
-        dossier_id = init_d("demo")["dossier_id"]
-        write_r(dossier_id, "deliverables/report.md", "version one")
-        write_r(dossier_id, "deliverables/report.md", "version two, longer than before")
-        assert read_r(dossier_id, "deliverables/report.md")["content"] == (
+        dossier_id = (await init_d("demo"))["dossier_id"]
+        (await write_r(dossier_id, "deliverables/report.md", "version one"))
+        (await write_r(dossier_id, "deliverables/report.md", "version two, longer than before"))
+        assert (await read_r(dossier_id, "deliverables/report.md"))["content"] == (
             "version two, longer than before"
         )
 
@@ -328,48 +331,53 @@ def test_write_is_atomic_and_leaves_no_temp_files(tmp_path: Path) -> None:
     assert leftovers == []
 
 
-def test_concurrent_writes_to_distinct_reports_all_persist(tmp_path: Path) -> None:
+async def test_concurrent_writes_to_distinct_reports_all_persist(tmp_path: Path) -> None:
     store = LocalReportStore(tmp_path, max_report_bytes=10_000, max_dossier_bytes=10_000_000)
     service = ReportService(store)
     identity = _identity("user-1")
     with execution_scope(identity):
-        dossier_id = service.initialize_dossier("concurrent").dossier_id
+        dossier_id = (await service.initialize_dossier("concurrent")).dossier_id
 
-    def write_one(index: int) -> None:
+    async def write_one(index: int) -> None:
         with execution_scope(identity):
-            service.write_report(dossier_id, f"raw_findings/item-{index}.md", f"content {index}")
+            (
+                await service.write_report(
+                    dossier_id, f"raw_findings/item-{index}.md", f"content {index}"
+                )
+            )
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-        list(pool.map(write_one, range(20)))
+    await asyncio.gather(*(write_one(index) for index in range(20)))
 
     with execution_scope(identity):
-        listing = service.list_reports(dossier_id)
+        listing = await service.list_reports(dossier_id)
     assert len(listing.reports) == 20
     for index in range(20):
         with execution_scope(identity):
-            result = service.read_report(dossier_id, f"raw_findings/item-{index}.md")
+            result = await service.read_report(dossier_id, f"raw_findings/item-{index}.md")
         assert result.content == f"content {index}"
 
 
-def test_report_byte_quota_is_enforced(tmp_path: Path) -> None:
+async def test_report_byte_quota_is_enforced(tmp_path: Path) -> None:
     init_d, write_r, _read_r, _list_r = _tools(
         tmp_path, max_report_bytes=10, max_dossier_bytes=1_000
     )
     with execution_scope(_identity("user-1")):
-        dossier_id = init_d("demo")["dossier_id"]
+        dossier_id = (await init_d("demo"))["dossier_id"]
         with pytest.raises(ReportQuotaExceededError):
-            write_r(dossier_id, "deliverables/big.md", "x" * 11)
-        write_r(dossier_id, "deliverables/ok.md", "x" * 10)
+            (await write_r(dossier_id, "deliverables/big.md", "x" * 11))
+        (await write_r(dossier_id, "deliverables/ok.md", "x" * 10))
 
 
-def test_dossier_byte_quota_is_enforced_and_rejected_write_does_not_persist(tmp_path: Path) -> None:
+async def test_dossier_byte_quota_is_enforced_and_rejected_write_does_not_persist(
+    tmp_path: Path,
+) -> None:
     init_d, write_r, _read_r, list_r = _tools(tmp_path, max_report_bytes=10, max_dossier_bytes=15)
     with execution_scope(_identity("user-1")):
-        dossier_id = init_d("demo")["dossier_id"]
-        write_r(dossier_id, "deliverables/first.md", "x" * 10)
+        dossier_id = (await init_d("demo"))["dossier_id"]
+        (await write_r(dossier_id, "deliverables/first.md", "x" * 10))
         with pytest.raises(ReportQuotaExceededError):
-            write_r(dossier_id, "deliverables/second.md", "x" * 10)
-        listing = list_r(dossier_id)
+            (await write_r(dossier_id, "deliverables/second.md", "x" * 10))
+        listing = await list_r(dossier_id)
     assert [e["relative_path"] for e in listing["reports"]] == ["deliverables/first.md"]
 
 
@@ -378,22 +386,28 @@ def test_dossier_byte_quota_is_enforced_and_rejected_write_does_not_persist(tmp_
 # ---------------------------------------------------------------------------
 
 
-def test_report_tools_for_service_accepts_a_preconstructed_service(tmp_path: Path) -> None:
+async def test_report_tools_for_service_accepts_a_preconstructed_service(tmp_path: Path) -> None:
     store = LocalReportStore(tmp_path)
     service = ReportService(store)
-    init_d, write_r, read_r, list_r = report_tools_for_service(service)
+    init_d, write_r, read_r, list_r, _list_d = report_tools_for_service(service)
     with execution_scope(_identity("user-1")):
-        dossier_id = init_d()["dossier_id"]
-        write_r(dossier_id, "raw_findings/x.md", "hello")
-        assert read_r(dossier_id, "raw_findings/x.md")["content"] == "hello"
-        assert len(list_r(dossier_id)["reports"]) == 1
+        dossier_id = (await init_d())["dossier_id"]
+        (await write_r(dossier_id, "raw_findings/x.md", "hello"))
+        assert (await read_r(dossier_id, "raw_findings/x.md"))["content"] == "hello"
+        assert len((await list_r(dossier_id))["reports"]) == 1
 
 
-def test_make_report_tools_returns_four_plain_callables(tmp_path: Path) -> None:
+def test_make_report_tools_returns_five_plain_callables(tmp_path: Path) -> None:
     tools = make_report_tools(tmp_path, 2_000_000, 50_000_000)
-    assert len(tools) == 4
+    assert len(tools) == 5
     names = [tool.__name__ for tool in tools]
-    assert names == ["initialize_dossier", "write_report", "read_report", "list_reports"]
+    assert names == [
+        "initialize_dossier",
+        "write_report",
+        "read_report",
+        "list_reports",
+        "list_dossiers",
+    ]
     for tool in tools:
         assert callable(tool)
         assert tool.__doc__

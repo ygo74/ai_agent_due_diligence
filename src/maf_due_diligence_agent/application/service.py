@@ -7,9 +7,10 @@ behind one cohesive API.
 
 from __future__ import annotations
 
-from .dtos import DossierHandle, ReportListing, ReportReadResult, ReportWriteResult
+from .dtos import DossierHandle, DossierListing, ReportListing, ReportReadResult, ReportWriteResult
 from .ports import ReportStorePort
 from .usecases.initialize_dossier import InitializeDossierUseCase
+from .usecases.list_dossiers import ListDossiersUseCase
 from .usecases.list_reports import ListReportsUseCase
 from .usecases.read_report import ReadReportUseCase
 from .usecases.write_report import WriteReportUseCase
@@ -21,15 +22,21 @@ class ReportService:
         self._write_report = WriteReportUseCase(store)
         self._read_report = ReadReportUseCase(store)
         self._list_reports = ListReportsUseCase(store)
+        self._list_dossiers = ListDossiersUseCase(store)
 
-    def initialize_dossier(self, label: str = "") -> DossierHandle:
-        return self._initialize_dossier.execute(label)
+    async def initialize_dossier(self, label: str = "") -> DossierHandle:
+        return await self._initialize_dossier.execute(label)
 
-    def write_report(self, dossier_id: str, relative_path: str, content: str) -> ReportWriteResult:
-        return self._write_report.execute(dossier_id, relative_path, content)
+    async def write_report(
+        self, dossier_id: str, relative_path: str, content: str
+    ) -> ReportWriteResult:
+        return await self._write_report.execute(dossier_id, relative_path, content)
 
-    def read_report(self, dossier_id: str, relative_path: str) -> ReportReadResult:
-        return self._read_report.execute(dossier_id, relative_path)
+    async def read_report(self, dossier_id: str, relative_path: str) -> ReportReadResult:
+        return await self._read_report.execute(dossier_id, relative_path)
 
-    def list_reports(self, dossier_id: str) -> ReportListing:
-        return self._list_reports.execute(dossier_id)
+    async def list_reports(self, dossier_id: str) -> ReportListing:
+        return await self._list_reports.execute(dossier_id)
+
+    async def list_dossiers(self, limit: int = 20, cursor: str = "") -> DossierListing:
+        return await self._list_dossiers.execute(limit, cursor)

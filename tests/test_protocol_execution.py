@@ -1,5 +1,7 @@
 import asyncio
 import json
+import os
+import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
@@ -232,7 +234,7 @@ def _answer(events, index=0, *, status="answered"):
     label = question["options"][index]["label"]
     result = {"status": status}
     if status == "answered":
-        result["answers"] = {question["id"]: label}
+        result["answers"] = {question["id"]: {"selected": [label]}}
     return [
         {"id": "u", "role": "user", "content": "Étudier Acme"},
         {
@@ -260,9 +262,94 @@ def test_frontend_selection_is_scoped_and_consumed_once(interactive_agent):
     assert run(frontend=_frontend([*answer[:-1], invalid]))[-1]["type"] == "RUN_ERROR"
     events = run(frontend=_frontend(answer))
     assert "Verified persisted diligence report" in str(events), events
+    assert {e["toolCallName"] for e in events if e["type"] == "TOOL_CALL_START"} >= {
+        "load_skill",
+        "read_skill_resource",
+        "initialize_dossier",
+        "write_report",
+        "read_report",
+    }
     assert "en-GB" in model.instructions and "Étudier Acme" in model.context
     assert {"ask_user_question", "render_output"} <= model.advertised_tools
     assert run(frontend=_frontend(answer))[-1]["type"] == "RUN_ERROR"
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        "New study",
+        {"selected": []},
+        {"selected": ["New study", "Existing study"]},
+        {"selected": ["Unknown"]},
+        {"selected": [None]},
+        {"selected": "New study"},
+        {"selected": ["New study"], "other": "Other supplier"},
+        {"other": "New study"},
+    ],
+)
+def test_frontend_invalid_selection_does_not_consume_checkpoint(interactive_agent, selection):
+    run, _, model = interactive_agent
+    answer = _answer(run(frontend=_frontend()))
+    result = json.loads(answer[-1]["content"])
+    result["answers"]["action"] = selection
+    invalid = dict(answer[-1], content=json.dumps(result))
+    assert run(frontend=_frontend([*answer[:-1], invalid]))[-1]["type"] == "RUN_ERROR"
+    assert not model.advertised_tools
+    assert "Verified persisted diligence report" in str(run(frontend=_frontend(answer)))
+
+
+def test_frontend_selection_requires_answered_status(interactive_agent):
+    run, _, model = interactive_agent
+    answer = _answer(run(frontend=_frontend()))
+    result = json.loads(answer[-1]["content"])
+    del result["status"]
+    invalid = dict(answer[-1], content=json.dumps(result))
+    assert run(frontend=_frontend([*answer[:-1], invalid]))[-1]["type"] == "RUN_ERROR"
+    assert not model.advertised_tools
+    assert "Verified persisted diligence report" in str(run(frontend=_frontend(answer)))
+
+
+@pytest.mark.skipif(not os.environ.get("LIBRECHAT_ROOT"), reason="LibreChat checkout required")
+@pytest.mark.parametrize("locale", ["fr-FR", "en-GB"])
+def test_frontend_librechat_contract_roundtrip(interactive_agent, locale):
+    # Load the client's actual tools and validators, without duplicating its schemas in the agent.
+    def contract(operation, value=None):
+        script = """
+const fs = require('node:fs');
+const c = require('./packages/ui-contract');
+const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+const result = input.operation === 'tools'
+  ? {tools: c.UI_TOOLS, version: c.UI_CONTRACT_VERSION}
+  : input.operation === 'answer'
+    ? c.validateAnswer(input.value.questions, input.value.result)
+    : c.validateAsk(input.value);
+process.stdout.write(JSON.stringify(result));
+"""
+        return json.loads(
+            subprocess.check_output(
+                ["node", "-e", script],
+                cwd=os.environ["LIBRECHAT_ROOT"],
+                input=json.dumps({"operation": operation, "value": value}).encode(),
+            )
+        )
+
+    shared = contract("tools")
+    frontend = _frontend(version=shared["version"])
+    frontend["tools"] = shared["tools"]
+    frontend["context"][0]["value"] = locale
+    run, _, _ = interactive_agent
+    events = run(frontend=frontend)
+    ask = json.loads(next(e["delta"] for e in events if e["type"] == "TOOL_CALL_ARGS"))
+    assert contract("ask", ask)["ok"]
+    expected = "Nouvelle étude" if locale == "fr-FR" else "New study"
+    assert ask["questions"][0]["options"][0]["label"] == expected
+    messages = _answer(events)
+    assert contract("answer", {"questions": ask, "result": json.loads(messages[-1]["content"])})[
+        "ok"
+    ]
+    events = run(frontend=dict(frontend, messages=messages))
+    assert events[-1]["type"] == "RUN_FINISHED"
+    assert "Verified persisted diligence report" in str(events)
 
 
 def test_frontend_pagination_resume_and_cancel(interactive_agent):

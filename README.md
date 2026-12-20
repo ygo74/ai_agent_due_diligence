@@ -39,6 +39,15 @@ Sur `POST /ag-ui`, conserver le `threadId` de la conversation, changer de `runId
 
 ### Outils frontend AG-UI (contrat v1)
 
+Dans le `librechat.yaml` réellement monté par LibreChat, ajouter ce bloc à **l'entrée existante de cet agent** sous `endpoints.agui`, puis redémarrer LibreChat :
+
+```yaml
+capabilities:
+  frontendTools: true
+```
+
+Conserver les autres capacités, l'URL, l'authentification et les règles de visibilité de cette entrée. La capacité est désactivée par défaut côté LibreChat : sans activation, aucun outil UI n'est envoyé et le choix d'étude reste textuel. Après reconstruction et redémarrage de l'agent avec le correctif de reprise, ouvrir une nouvelle conversation AG-UI et demander une étude : le choix doit apparaître sous forme de formulaire. Choisir **Reprendre une étude** pour afficher les dossiers, puis sélectionner un dossier. Le texte de fallback déjà enregistré reste du texte.
+
 À chaque tour, fournir les définitions et schémas du client dans `tools` (`ask_user_question`, `render_output`, ou les deux), et par exemple :
 
 ```json
@@ -52,7 +61,7 @@ Sur `POST /ag-ui`, conserver le `threadId` de la conversation, changer de `runId
 
 Seules les versions stables `1.x.y` activent ces outils. Le modèle reçoit la langue et les consignes correspondant aux capacités annoncées. Le choix initial reste contrôlé par le serveur : avec `ask_user_question`, il émet `TOOL_CALL_START/ARGS/END` puis `RUN_FINISHED`, sans résultat ni interruption. Les questions de sélection sont en français par défaut ou en anglais (`en-*`). La reprise propose quatre dossiers par page au maximum, plus la navigation.
 
-Conserver le message assistant avec son `toolCalls`, puis ajouter un message `role: "tool"` avec le même `toolCallId` et un `content` JSON sérialisé. Pour le sélecteur d'étude, renvoyer **le libellé exact** de l'option (`action` puis `dossierId`), par exemple `{"status":"answered","answers":{"action":"Nouvelle étude"}}`. Le format direct `{"action":"Nouvelle étude"}` est aussi accepté. Le serveur fait la correspondance avec les choix autorisés ; une réponse libre ne vaut pas autorisation. `{"status":"declined"}` annule la sélection ; en cas de saisie libre, envoyer `{"status":"skipped"}` avant le nouveau message utilisateur.
+Conserver le message assistant avec son `toolCalls`, puis ajouter un message `role: "tool"` avec le même `toolCallId` et un `content` JSON sérialisé. Pour le sélecteur d'étude, renvoyer **le libellé exact** de l'option dans une sélection unique (`action` puis `dossierId`), par exemple `{"status":"answered","answers":{"action":{"selected":["Nouvelle étude"]}}}`. Le serveur fait la correspondance avec les choix autorisés ; une réponse libre, une sélection multiple ou un statut manquant ne vaut pas autorisation. `{"status":"declined"}` annule la sélection ; en cas de saisie libre, envoyer `{"status":"skipped"}` avant le nouveau message utilisateur.
 
 Pour `render_output`, le client affiche les blocs et ajoute `{"status":"displayed"}` au tour suivant, avant le nouveau message utilisateur. Les arguments des outils UI du modèle sont tamponnés jusqu'à leur vérification, puis les fragments sont transmis. Ne pas y inclure de liens ni de HTML : un contenu interdit déclenche `RUN_ERROR`. Les liens des rapports sont fournis séparément par le serveur. Le client reste responsable de la validation du schéma, de la sanitisation du rendu, de la persistance et des deux tentatives maximum après erreur de validation avant repli texte.
 
@@ -61,6 +70,18 @@ Pour `render_output`, le client affiche les blocs et ajoute `{"status":"displaye
 À défaut de `ask_user_question` négocié, annoncer `forwardedProps.librechat.aguiInput` avec `{"version":1,"jsonSchema":"draft-07-subset","widgets":["buttons","data-table"]}` pour conserver les interruptions. Sans l'un de ces deux mécanismes, le choix reste textuel.
 
 Le choix initial propose **Nouvelle étude** et **Reprendre une étude**. La reprise présente les dossiers autorisés par pages de 50, avec des lignes de navigation. Sans dossier, seule la création est proposée. Chaque réponse utilise un nouveau `runId`, le même `threadId` et `resume` avec l'identifiant de l'interruption et le champ attendu (`action` ou `dossierId`). L'annulation ne crée pas de dossier.
+
+### Vérification et visibilité des outils
+
+Le choix initial et `/list` sont gérés par le serveur sans appel au modèle. Les consultations Confluence nécessaires à la liste ne sont donc pas des événements `TOOL_CALL_*` AG-UI. Après un choix explicite, les appels d'outils du modèle sont transmis par l'adaptateur MAF ; leur affichage dépend du client. L'avancement textuel Responses ci-dessous ne s'applique pas à AG-UI.
+
+Le test croisé utilise les véritables outils et validateurs du checkout LibreChat, sans recopier leurs schémas dans l'agent :
+
+```bash
+LIBRECHAT_ROOT=/data/repos/LibreChat .venv/bin/python -m pytest tests/test_protocol_execution.py
+```
+
+Il vérifie le formulaire FR/EN, la réponse en historique et la poursuite via le serveur HTTP AG-UI avec un modèle local de test. Ce contrôle ne remplace pas un essai du navigateur déployé avec le modèle réel et Confluence.
 
 Dans les deux modes interactifs, les demandes de sélection en attente sont à usage unique et expirent après 15 minutes au plus (LibreChat peut expirer plus tôt). Elles restent en mémoire dans le processus de l'agent : utiliser un seul worker ou une affinité de session ; après redémarrage, relancer la demande. Un nouveau message sur le même fil remplace la demande en attente.
 

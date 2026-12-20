@@ -72,12 +72,21 @@ class _Checkpoint:
                 raise ValueError("Missing study answer.")
             if result.get("status") in ("declined", "skipped"):
                 return None
-            if result.get("status", "answered") != "answered":
+            if result.get("status") != "answered":
                 raise ValueError("Invalid study status.")
-            answers = result.get("answers", result)
+            answers = result.get("answers")
             if not isinstance(answers, dict) or set(answers) != {self.field}:
                 raise ValueError("Invalid study answer.")
-            choice = self.choices[self.labels.index(answers[self.field])]
+            answer = answers[self.field]
+            if (
+                not isinstance(answer, dict)
+                or set(answer) != {"selected"}
+                or not isinstance(answer["selected"], list)
+                or len(answer["selected"]) != 1
+                or answer["selected"][0] not in self.labels
+            ):
+                raise ValueError("Invalid study selection.")
+            choice = self.choices[self.labels.index(answer["selected"][0])]
             return None if choice == _CANCEL else choice
         # MAF normalizes a missing cancellation payload to an empty object.
         if entry["status"] == "cancelled" and entry.get("payload", {}) == {}:

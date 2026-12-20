@@ -1,6 +1,8 @@
-"""Structured study selection for LibreChat's AG-UI input profile v1."""
+"""Structured study selection for AG-UI frontend tools and legacy interrupts."""
 
+import json
 from collections.abc import AsyncGenerator, Mapping
+from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from threading import Lock
@@ -16,6 +18,9 @@ from ag_ui.core import (
     RunFinishedInterruptOutcome,
     RunStartedEvent,
     StateSnapshotEvent,
+    ToolCallArgsEvent,
+    ToolCallEndEvent,
+    ToolCallStartEvent,
 )
 from agent_framework import Agent
 from agent_framework_ag_ui import AgentFrameworkAgent
@@ -24,11 +29,14 @@ from ...application.service import ReportService
 from ...domain.errors import DomainError
 from ...domain.execution import current_execution_identity
 from ...infrastructure.agent_framework.study_workflow import interactive_study
+from .frontend_tools import ASK, RENDER, FrontendTools, checked_events
 
 _PREFIX = "study:"
 _TTL = timedelta(minutes=15)
 _NEXT = "page:next"
 _BACK = "page:back"
+_FORM = "study_form_"
+_CANCEL = "cancel"
 
 
 def _supports_input(props: Any) -> bool:
@@ -55,8 +63,22 @@ class _Checkpoint:
     choices: tuple[str, ...]
     cursors: tuple[str, ...]
     next_cursor: str
+    labels: tuple[str, ...] = ()
 
     def answer(self, entry: dict[str, Any]) -> str | None:
+        if self.labels:
+            result = json.loads(entry.get("content") or "null")
+            if not isinstance(result, dict):
+                raise ValueError("Missing study answer.")
+            if result.get("status") in ("declined", "skipped"):
+                return None
+            if result.get("status", "answered") != "answered":
+                raise ValueError("Invalid study status.")
+            answers = result.get("answers", result)
+            if not isinstance(answers, dict) or set(answers) != {self.field}:
+                raise ValueError("Invalid study answer.")
+            choice = self.choices[self.labels.index(answers[self.field])]
+            return None if choice == _CANCEL else choice
         # MAF normalizes a missing cancellation payload to an empty object.
         if entry["status"] == "cancelled" and entry.get("payload", {}) == {}:
             return None
@@ -111,11 +133,14 @@ async def _prompt(
     messages: list[dict[str, Any]],
     state: dict[str, Any],
     cursors: tuple[str, ...],
+    frontend: FrontendTools,
 ) -> _Checkpoint:
+    form = ASK in frontend.names
+    english = form and frontend.locale.lower().split("-")[0] == "en"
     rows = []
     next_cursor = ""
     if cursors:
-        listing = await service.list_dossiers(limit=50, cursor=cursors[-1])
+        listing = await service.list_dossiers(limit=4 if form else 50, cursor=cursors[-1])
         for index, dossier in enumerate(listing.dossiers, 1):
             rows.append(
                 {
@@ -125,14 +150,17 @@ async def _prompt(
             )
         next_cursor = listing.next_cursor
         if len(cursors) > 1:
-            rows.append({"dossierId": _BACK, "label": "← Page précédente"})
+            rows.append(
+                {"dossierId": _BACK, "label": "Previous" if english else "← Page précédente"}
+            )
         if next_cursor:
-            rows.append({"dossierId": _NEXT, "label": "Page suivante →"})
+            rows.append({"dossierId": _NEXT, "label": "Next" if english else "Page suivante →"})
 
     if rows:
-        message = "Sélectionnez le dossier à reprendre."
+        message = "Select a study to resume." if english else "Sélectionnez le dossier à reprendre."
         field = "dossierId"
         choices = tuple(row[field] for row in rows)
+        labels = tuple(f"{index}. {row['label']}" for index, row in enumerate(rows, 1))
         schema = {"type": "string", "enum": list(choices)}
         ui = {
             "version": 1,
@@ -142,20 +170,30 @@ async def _prompt(
             "rows": rows,
         }
     else:
-        message = "Nouvelle étude ou étude existante ?"
+        message = "New or existing study?" if english else "Nouvelle étude ou étude existante ?"
         field = "action"
-        options = [{"const": "new", "title": "Nouvelle étude"}]
+        options = [{"const": "new", "title": "New study" if english else "Nouvelle étude"}]
         if cursors:
-            message = "Aucun dossier disponible. Démarrer une nouvelle étude ?"
+            message = (
+                "No studies available. Start a new study?"
+                if english
+                else "Aucun dossier disponible. Démarrer une nouvelle étude ?"
+            )
         else:
-            options.append({"const": "resume", "title": "Reprendre une étude"})
+            options.append(
+                {"const": "resume", "title": "Resume a study" if english else "Reprendre une étude"}
+            )
         choices = tuple(option["const"] for option in options)
+        labels = tuple(option["title"] for option in options)
         schema = {"type": "string", "oneOf": options}
         ui = {"version": 1, "widget": "buttons"}
 
+    if form and len(choices) == 1:
+        choices += (_CANCEL,)
+        labels += ("Cancel" if english else "Annuler",)
     expires = datetime.now(UTC) + _TTL
     interrupt = Interrupt(
-        id=f"{_PREFIX}{uuid4()}",
+        id=f"{_FORM if form else _PREFIX}{uuid4()}",
         reason="input_required",
         message=message,
         expires_at=expires.isoformat(),
@@ -167,7 +205,17 @@ async def _prompt(
         },
         metadata={"ui": ui},
     )
-    return _Checkpoint(interrupt, messages, state, expires, field, choices, cursors, next_cursor)
+    return _Checkpoint(
+        interrupt,
+        messages,
+        state,
+        expires,
+        field,
+        choices,
+        cursors,
+        next_cursor,
+        labels if form else (),
+    )
 
 
 class StudyAGUIAgent(AgentFrameworkAgent):
@@ -182,15 +230,33 @@ class StudyAGUIAgent(AgentFrameworkAgent):
         *,
         function_invocation_kwargs: Mapping[str, Any] | None = None,
     ) -> AsyncGenerator[BaseEvent, None]:
+        frontend = FrontendTools.negotiate(input_data)
+        input_data = dict(
+            input_data,
+            tools=[
+                tool
+                for tool in input_data.get("tools", [])
+                if tool["name"] not in (ASK, RENDER) or tool["name"] in frontend.names
+            ],
+        )
+        messages = input_data.get("messages", [])
+        last = messages[-1] if messages else {}
+        tool_reply = last.get("role") == "tool"
         entries = input_data.get("resume") or []
+        call_id = last.get("toolCallId") or last.get("tool_call_id", "")
+        if tool_reply and call_id.startswith(_FORM):
+            if entries or ASK not in frontend.names:
+                yield RunErrorEvent(message="Invalid UI contract.", code="INVALID_STUDY_RESUME")
+                return
+            entries = [{"interrupt_id": call_id, "content": last.get("content")}]
         thread = input_data.get("thread_id")
         run_id = input_data.get("run_id") or str(uuid4())
-        study_resume = any(entry["interrupt_id"].startswith(_PREFIX) for entry in entries)
+        study_resume = any(entry["interrupt_id"].startswith((_PREFIX, _FORM)) for entry in entries)
         if thread and not entries:
             self._checkpoints.discard((current_execution_identity().hashed_key, thread))
-        if not study_resume and (
-            entries or not thread or not _supports_input(input_data.get("forwarded_props"))
-        ):
+        interactive = ASK in frontend.names or _supports_input(input_data.get("forwarded_props"))
+        instructions = frontend.instructions()
+        if not study_resume and (entries or not thread or (not interactive and not instructions)):
             async for event in super().run(
                 input_data, function_invocation_kwargs=function_invocation_kwargs
             ):
@@ -201,7 +267,6 @@ class StudyAGUIAgent(AgentFrameworkAgent):
             yield RunErrorEvent(message="Conversation manquante.", code="INVALID_STUDY_RESUME")
             return
         key = (current_execution_identity().hashed_key, thread)
-        messages = input_data.get("messages", [])
         state = input_data.get("state", {})
         cursors: tuple[str, ...] = ()
         if study_resume:
@@ -232,28 +297,52 @@ class StudyAGUIAgent(AgentFrameworkAgent):
                     state=state,
                     messages=[*messages, {"role": "user", "id": str(uuid4()), "content": command}],
                 )
-                input_data.pop("resume")
+                input_data.pop("resume", None)
+                tool_reply = False
         if not cursors:
             input_data = dict(input_data, run_id=run_id)
-            with interactive_study() as interaction:
-                async for event in super().run(
+            with interactive_study(
+                instructions=instructions,
+                frontend_answer=tool_reply,
+                prompt_enabled=interactive,
+            ) as interaction:
+                source = super().run(
                     input_data, function_invocation_kwargs=function_invocation_kwargs
-                ):
-                    if isinstance(event, RunErrorEvent):
-                        yield event
-                        return
-                    if not interaction.prompt or isinstance(event, RunStartedEvent):
-                        yield event
+                )
+                async with aclosing(source):
+                    events = checked_events(source) if frontend.names else source
+                    async for event in events:
+                        if isinstance(event, RunErrorEvent):
+                            yield event
+                            return
+                        if not interaction.prompt or isinstance(event, RunStartedEvent):
+                            yield event
             if not interaction.prompt:
                 return
             cursors = ("",) if interaction.prompt == "dossier" else ()
 
         try:
-            checkpoint = await _prompt(self._service, messages, state, cursors)
+            checkpoint = await _prompt(self._service, messages, state, cursors, frontend)
         except DomainError:
             yield RunErrorEvent(message="Liste des dossiers indisponible.", code="LIST_FAILED")
             return
         self._checkpoints.save(key, checkpoint)
+        if checkpoint.labels:
+            call_id = checkpoint.interrupt.id
+            question = {
+                "id": checkpoint.field,
+                "question": checkpoint.interrupt.message,
+                "type": "single_select",
+                "required": True,
+                "options": [{"label": label} for label in checkpoint.labels],
+            }
+            yield ToolCallStartEvent(tool_call_id=call_id, tool_call_name=ASK)
+            yield ToolCallArgsEvent(
+                tool_call_id=call_id, delta=json.dumps({"questions": [question]})
+            )
+            yield ToolCallEndEvent(tool_call_id=call_id)
+            yield RunFinishedEvent(thread_id=thread, run_id=run_id)
+            return
         yield StateSnapshotEvent(snapshot=state)
         yield MessagesSnapshotEvent(messages=messages)
         yield RunFinishedEvent(

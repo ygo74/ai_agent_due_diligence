@@ -85,6 +85,27 @@ def _collect_conclusion(item: Message | AgentResponseUpdate, text: list[str]) ->
     return remaining
 
 
+def _without_rendered_text(text: str, response: AgentResponse) -> str:
+    for message in reversed(response.messages):
+        for content in reversed(message.contents):
+            if content.type == "function_result":
+                return text
+            if content.type != "function_call" or content.name != "render_output":
+                continue
+            blocks = (content.parse_arguments() or {}).get("blocks")
+            if not isinstance(blocks, list):
+                continue
+            for block in blocks:
+                if (
+                    isinstance(block, dict)
+                    and block.get("type") == "markdown"
+                    and isinstance(block.get("text"), str)
+                    and block["text"].strip() == text.strip()
+                ):
+                    return ""
+    return text
+
+
 def _final(response: AgentResponse, section: str) -> AgentResponse:
     result = copy(response)
     messages = []
@@ -94,7 +115,7 @@ def _final(response: AgentResponse, section: str) -> AgentResponse:
         message.contents = _collect_conclusion(original, assistant_text)
         if message.contents:
             messages.append(message)
-    conclusion = _conclusion("\n".join(assistant_text), section)
+    conclusion = _conclusion(_without_rendered_text("\n".join(assistant_text), response), section)
     if not section and conclusion == response.text.rstrip():
         return response
     if conclusion:
@@ -148,17 +169,26 @@ class ReportManifestMiddleware(AgentMiddleware):
         async def updates():
             stream_token = _manifest.set(manifest)
             text: list[str] = []
+            rendering = False
             message_id = str(uuid4())
             try:
                 async with source:
                     async for update in source:
                         remaining = _collect_conclusion(update, text)
+                        if any(
+                            c.type == "function_call" and c.name == "render_output"
+                            for c in remaining
+                        ):
+                            rendering = True
                         if remaining:
                             forwarded = copy(update)
                             forwarded.contents = remaining
                             yield forwarded
                     await self._complete(manifest)
-                    conclusion = _conclusion("".join(text), manifest_section(manifest))
+                    body = "".join(text)
+                    if rendering and body:
+                        body = _without_rendered_text(body, await source.get_final_response())
+                    conclusion = _conclusion(body, manifest_section(manifest))
                     if conclusion:
                         yield AgentResponseUpdate(
                             role="assistant",

@@ -8,7 +8,7 @@ from ...application.service import ReportService
 from ..config.instructions import load_instructions
 from ..config.settings import Settings
 from .report_manifest import ReportManifestMiddleware
-from .study_workflow import StudyWorkflowGuard, study_workflow_middleware
+from .study_workflow import InteractionInstructions, StudyWorkflowGuard, study_workflow_middleware
 
 
 def create_agent(
@@ -34,6 +34,6 @@ def create_agent(
         description="Banking supplier diligence with evidence, risk analysis and human review.",
         instructions=load_instructions(settings),
         tools=list(tools),
-        context_providers=list(context_providers),
+        context_providers=[*context_providers, InteractionInstructions("interactive_ui")],
         middleware=[study_agent_middleware, ReportManifestMiddleware(report_service)],
     )

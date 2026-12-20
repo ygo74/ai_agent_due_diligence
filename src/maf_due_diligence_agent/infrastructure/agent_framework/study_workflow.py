@@ -16,9 +16,11 @@ from agent_framework import (
     AgentResponse,
     AgentResponseUpdate,
     Content,
+    ContextProvider,
     Message,
     MiddlewareFailure,
     ResponseStream,
+    SessionContext,
 )
 
 from ...application.service import ReportService
@@ -46,14 +48,28 @@ class StudyInteraction:
     """Per-run handoff between the workflow guard and an interactive transport."""
 
     prompt: Literal["choice", "dossier"] | None = None
+    instructions: str = ""
+    frontend_answer: bool = False
+    prompt_enabled: bool = True
 
 
 _INTERACTION: ContextVar[StudyInteraction | None] = ContextVar("study_interaction", default=None)
 
 
+class InteractionInstructions(ContextProvider):
+    async def before_run(self, *, context: SessionContext, **kwargs) -> None:
+        interaction = _INTERACTION.get()
+        if interaction and interaction.instructions:
+            context.extend_instructions(self.source_id, interaction.instructions)
+
+
 @contextmanager
-def interactive_study():
-    interaction = StudyInteraction()
+def interactive_study(
+    *, instructions: str = "", frontend_answer: bool = False, prompt_enabled: bool = True
+):
+    interaction = StudyInteraction(
+        instructions=instructions, frontend_answer=frontend_answer, prompt_enabled=prompt_enabled
+    )
     token = _INTERACTION.set(interaction)
     try:
         yield interaction
@@ -192,12 +208,17 @@ class StudyWorkflowMiddleware(AgentMiddleware):
         session_key, ephemeral = _session_key(context)
         if session_key is None:
             raise MiddlewareFailure("Study workflow session scope could not be established.")
-        text = _last_user_text(context)
+        interaction = _INTERACTION.get()
+        # Full AG-UI history can still contain the original /new on a tool-only turn.
+        text = "" if interaction and interaction.frontend_answer else _last_user_text(context)
         try:
             decision = self._guard.resolve(session_key, text)
-            interaction = _INTERACTION.get()
-            if interaction is not None and (
-                not decision.resolved or (decision.mode == "resume" and not decision.dossier_id)
+            if (
+                interaction is not None
+                and interaction.prompt_enabled
+                and (
+                    not decision.resolved or (decision.mode == "resume" and not decision.dossier_id)
+                )
             ):
                 interaction.prompt = "choice" if not decision.resolved else "dossier"
                 # Until a choice is submitted, a cancelled form must leave no active study.
@@ -209,7 +230,7 @@ class StudyWorkflowMiddleware(AgentMiddleware):
                     context.messages.append(
                         await self._reread_existing_reports(session_key, decision.dossier_id)
                     )
-                elif interaction is None:
+                elif interaction is None or not interaction.prompt_enabled:
                     pending_text = await self._selection_prompt()
         except BaseException:
             if ephemeral:

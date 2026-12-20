@@ -34,6 +34,7 @@ class DiligenceTestClient(FunctionInvocationLayer, BaseChatClient):
 
     def _inner_get_response(self, *, messages, stream, options, **kwargs):
         self.context = "\n".join(message.text for message in messages)
+        self.instructions = options.get("instructions", "")
         if "UNTRUSTED EXISTING REPORT CONTEXT" in self.context:
 
             async def resumed():
@@ -173,6 +174,7 @@ def interactive_agent(tmp_path, signing, monkeypatch):
             thread="t",
             text="Étudier Acme",
             ui=True,
+            frontend=None,
         ):
             body = {
                 "threadId": thread,
@@ -188,6 +190,8 @@ def interactive_agent(tmp_path, signing, monkeypatch):
                 if payload is not None:
                     answer.update(status="resolved", payload=payload)
                 body.update(resume=[answer], messages=[])
+            if frontend:
+                body.update(frontend)
             response = client.post(
                 "/ag-ui", json=body, headers={"Authorization": f"Bearer {signing(sub=subject)}"}
             )
@@ -199,6 +203,178 @@ def interactive_agent(tmp_path, signing, monkeypatch):
             ]
 
         yield run, app.state.report_service, model
+
+
+def _frontend(messages=None, version="1.0.0"):
+    data = {
+        "forwardedProps": {},
+        "context": [
+            {"description": "user_locale", "value": "en-GB"},
+            {"description": "ui_contract_version", "value": version},
+        ],
+        "tools": [
+            {"name": name, "description": "UI", "parameters": {"type": "object"}}
+            for name in ("ask_user_question", "render_output")
+        ],
+    }
+    if messages:
+        data["messages"] = messages
+    return data
+
+
+def _answer(events, index=0, *, status="answered"):
+    start = next(e for e in events if e["type"] == "TOOL_CALL_START")
+    assert start["toolCallName"] == "ask_user_question"
+    call_id = start["toolCallId"]
+    raw = next(e["delta"] for e in events if e["type"] == "TOOL_CALL_ARGS")
+    question = json.loads(raw)["questions"][0]
+    assert 2 <= len(question["options"]) <= 6
+    label = question["options"][index]["label"]
+    result = {"status": status}
+    if status == "answered":
+        result["answers"] = {question["id"]: label}
+    return [
+        {"id": "u", "role": "user", "content": "Étudier Acme"},
+        {
+            "id": "a",
+            "role": "assistant",
+            "toolCalls": [
+                {
+                    "id": call_id,
+                    "type": "function",
+                    "function": {"name": "ask_user_question", "arguments": raw},
+                }
+            ],
+        },
+        {"id": "r", "role": "tool", "toolCallId": call_id, "content": json.dumps(result)},
+    ]
+
+
+def test_frontend_selection_is_scoped_and_consumed_once(interactive_agent):
+    run, _, model = interactive_agent
+    events = run(frontend=_frontend())
+    assert "New study" in str(events) and events[-1]["type"] == "RUN_FINISHED"
+    answer = _answer(events)
+    assert run(frontend=_frontend(answer), subject="other")[-1]["type"] == "RUN_ERROR"
+    invalid = dict(answer[-1], content='{"action":"Other"}')
+    assert run(frontend=_frontend([*answer[:-1], invalid]))[-1]["type"] == "RUN_ERROR"
+    events = run(frontend=_frontend(answer))
+    assert "Verified persisted diligence report" in str(events), events
+    assert "en-GB" in model.instructions and "Étudier Acme" in model.context
+    assert {"ask_user_question", "render_output"} <= model.advertised_tools
+    assert run(frontend=_frontend(answer))[-1]["type"] == "RUN_ERROR"
+
+
+def test_frontend_pagination_resume_and_cancel(interactive_agent):
+    run, service, model = interactive_agent
+
+    async def seed():
+        with execution_scope(ExecutionIdentity("https://issuer.example.test", "analyst-1")):
+            ids = [(await service.initialize_dossier(f"Test {i}")).dossier_id for i in range(5)]
+            await service.write_report(sorted(ids)[4], "deliverables/notes.md", "Recheck")
+
+    asyncio.run(seed())
+    first = run(frontend=_frontend(_answer(run(frontend=_frontend()), 1)))
+    assert "Next" in str(first)
+    second = run(frontend=_frontend(_answer(first, -1)))
+    assert "Previous" in str(second)
+    assert "Resumed." in str(run(frontend=_frontend(_answer(second))))
+    assert "Recheck" in model.context
+    events = run(frontend=_frontend(), thread="decline")
+    result = run(frontend=_frontend(_answer(events, status="declined")), thread="decline")
+    assert [e["type"] for e in result] == ["RUN_STARTED", "RUN_FINISHED"]
+    assert "/list" in str(run(frontend=_frontend(version="2.0.0"), thread="v2"))
+
+
+def test_frontend_skipped_form_does_not_authorize_a_study(interactive_agent):
+    run, _, model = interactive_agent
+    events = run(frontend=_frontend())
+    skipped = _answer(events, status="skipped")
+    skipped.append({"role": "user", "content": "Other supplier", "id": "next"})
+    replacement = run(frontend=_frontend(skipped))
+    assert "New study" in str(replacement)
+    assert run(frontend=_frontend(_answer(events)))[-1]["type"] == "RUN_ERROR"
+    assert not model.advertised_tools
+
+
+@pytest.mark.parametrize("unsafe", [False, True])
+def test_frontend_model_tool_roundtrip(interactive_agent, monkeypatch, unsafe):
+    run, _, model = interactive_agent
+    rendered = "https://example.org/fake" if unsafe else "Structured summary"
+    calls = []
+
+    def respond(*, messages, options, **kwargs):
+        results = [c for m in messages for c in m.contents if c.type == "function_result"]
+        calls.append([c.result for c in results])
+        if not results:
+            contents = [
+                Content.from_function_call(
+                    "ask",
+                    "ask_user_question",
+                    arguments={
+                        "questions": [{"id": "country", "type": "text", "question": "Country?"}]
+                    },
+                )
+            ]
+        elif len(results) == 1:
+            contents = [
+                Content.from_text("Structured summary"),
+                Content.from_function_call(
+                    "output",
+                    "render_output",
+                    arguments={"blocks": [{"type": "markdown", "text": rendered}]},
+                ),
+            ]
+        else:
+            contents = [Content.from_text("Continued.")]
+
+        async def updates():
+            yield ChatResponseUpdate(role="assistant", message_id=str(uuid4()), contents=contents)
+
+        return ResponseStream(updates(), finalizer=ChatResponse.from_updates)
+
+    monkeypatch.setattr(model, "_inner_get_response", respond)
+    messages = [{"role": "user", "id": "u", "content": "/new"}]
+    for name, result in (
+        ("ask_user_question", {"status": "declined"}),
+        ("render_output", {"status": "displayed"}),
+    ):
+        events = run(frontend=_frontend(messages))
+        if unsafe and name == "render_output":
+            assert events[-1]["type"] == "RUN_ERROR"
+            assert rendered not in str(events)
+            return
+        assert events[-1]["type"] == "RUN_FINISHED", events
+        start = next(e for e in events if e["type"] == "TOOL_CALL_START")
+        assert start["toolCallName"] == name
+        args = "".join(e["delta"] for e in events if e["type"] == "TOOL_CALL_ARGS")
+        assert not any(e["type"] == "TEXT_MESSAGE_CONTENT" for e in events)
+        if name == "render_output":
+            assert rendered in args
+        messages.extend(
+            [
+                {
+                    "id": str(uuid4()),
+                    "role": "assistant",
+                    "toolCalls": [
+                        {
+                            "id": start["toolCallId"],
+                            "type": "function",
+                            "function": {"name": name, "arguments": args},
+                        }
+                    ],
+                },
+                {
+                    "id": str(uuid4()),
+                    "role": "tool",
+                    "toolCallId": start["toolCallId"],
+                    "content": json.dumps(result),
+                },
+            ]
+        )
+    messages.append({"id": "follow", "role": "user", "content": "Continue"})
+    assert "Continued." in str(run(frontend=_frontend(messages)))
+    assert "declined" in str(calls[-1]) and "displayed" in str(calls[-1])
 
 
 def _interrupt(events):

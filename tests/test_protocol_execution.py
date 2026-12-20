@@ -252,6 +252,79 @@ def _answer(events, index=0, *, status="answered"):
     ]
 
 
+def _tool_details(events):
+    calls = {}
+    for event in events:
+        if event["type"] == "TOOL_CALL_START":
+            calls[event["toolCallId"]] = {"name": event["toolCallName"], "args": ""}
+        elif event["type"] == "TOOL_CALL_ARGS":
+            calls[event["toolCallId"]]["args"] += event["delta"]
+        elif event["type"] == "TOOL_CALL_RESULT":
+            try:
+                output = json.loads(event["content"])
+            except json.JSONDecodeError:
+                output = event["content"]
+            calls[event["toolCallId"]]["output"] = output
+    for call in calls.values():
+        call["args"] = json.loads(call["args"])
+    return list(calls.values())
+
+
+def test_text_mode_preserves_model_tool_details(interactive_agent):
+    run, _, _ = interactive_agent
+    events = run(text="/new Étudier Acme", ui=False)
+    assert events[-1]["type"] == "RUN_FINISHED"
+    calls = _tool_details(events)
+    assert [call["name"] for call in calls] == [
+        "load_skill",
+        "read_skill_resource",
+        "initialize_dossier",
+        "write_report",
+        "read_report",
+    ]
+    assert calls[0]["args"] == {"skill_name": "bank-diligence"}
+    assert calls[3]["args"]["relative_path"] == "deliverables/diligence-report.md"
+    assert calls[3]["output"]["dossier_id"] == calls[2]["output"]["dossier_id"]
+    assert "Public test evidence" in calls[4]["output"]["content"]
+    assert "Verified persisted diligence report" in str(events)
+
+
+def test_text_mode_lists_and_rereads_with_tool_details(interactive_agent):
+    run, service, _ = interactive_agent
+
+    async def seed():
+        with execution_scope(ExecutionIdentity("https://issuer.example.test", "analyst-1")):
+            dossier = await service.initialize_dossier("Synthetic study")
+            await service.write_report(dossier.dossier_id, "deliverables/notes.md", "Recheck")
+            return dossier.dossier_id
+
+    dossier_id = asyncio.run(seed())
+    events = run(text="/list", ui=False)
+    assert events[-1]["type"] == "RUN_FINISHED"
+    calls = _tool_details(events)
+    assert [call["name"] for call in calls] == ["list_dossiers"]
+    assert calls[0]["args"] == {"cursor": ""}
+    assert calls[0]["output"]["dossiers"][0]["dossier_id"] == dossier_id
+    assert f"/resume {dossier_id}" in str(events)
+    other = _tool_details(run(text="/list", ui=False, subject="other"))
+    assert other[0]["output"]["dossiers"] == []
+    events = run(text=f"/resume {dossier_id}", ui=False)
+    assert events[-1]["type"] == "RUN_FINISHED"
+    calls = _tool_details(events)
+    assert [call["name"] for call in calls] == ["list_reports", "read_report"]
+    assert calls[1]["args"] == {"dossier_id": dossier_id, "relative_path": "deliverables/notes.md"}
+    assert calls[1]["output"]["content"] == "Recheck"
+    assert "Resumed." in str(events)
+
+
+def test_text_mode_initial_question_has_no_fabricated_tools(interactive_agent):
+    run, _, _ = interactive_agent
+    events = run(ui=False)
+    assert events[-1]["type"] == "RUN_FINISHED"
+    assert "Nouvelle étude" in str(events)
+    assert not _tool_details(events)
+
+
 def test_frontend_selection_is_scoped_and_consumed_once(interactive_agent):
     run, _, model = interactive_agent
     events = run(frontend=_frontend())

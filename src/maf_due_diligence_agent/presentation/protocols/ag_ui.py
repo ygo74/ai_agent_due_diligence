@@ -266,10 +266,13 @@ class StudyAGUIAgent(AgentFrameworkAgent):
         interactive = ASK in frontend.names or _supports_input(input_data.get("forwarded_props"))
         instructions = frontend.instructions()
         if not study_resume and (entries or not thread or (not interactive and not instructions)):
-            async for event in super().run(
-                input_data, function_invocation_kwargs=function_invocation_kwargs
-            ):
-                yield event
+            with interactive_study(prompt_enabled=False, trace_reports=True):
+                source = super().run(
+                    input_data, function_invocation_kwargs=function_invocation_kwargs
+                )
+                async with aclosing(source):
+                    async for event in source:
+                        yield event
             return
 
         if not thread:
@@ -314,6 +317,7 @@ class StudyAGUIAgent(AgentFrameworkAgent):
                 instructions=instructions,
                 frontend_answer=tool_reply,
                 prompt_enabled=interactive,
+                trace_reports=not interactive,
             ) as interaction:
                 source = super().run(
                     input_data, function_invocation_kwargs=function_invocation_kwargs

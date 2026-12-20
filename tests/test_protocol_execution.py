@@ -225,10 +225,16 @@ def _frontend(messages=None, version="1.0.0"):
 
 
 def _answer(events, index=0, *, status="answered"):
-    start = next(e for e in events if e["type"] == "TOOL_CALL_START")
+    start = next(
+        e
+        for e in events
+        if e["type"] == "TOOL_CALL_START" and e["toolCallName"] == "ask_user_question"
+    )
     assert start["toolCallName"] == "ask_user_question"
     call_id = start["toolCallId"]
-    raw = next(e["delta"] for e in events if e["type"] == "TOOL_CALL_ARGS")
+    raw = next(
+        e["delta"] for e in events if e["type"] == "TOOL_CALL_ARGS" and e["toolCallId"] == call_id
+    )
     question = json.loads(raw)["questions"][0]
     assert 2 <= len(question["options"]) <= 6
     label = question["options"][index]["label"]
@@ -268,6 +274,183 @@ def _tool_details(events):
     for call in calls.values():
         call["args"] = json.loads(call["args"])
     return list(calls.values())
+
+
+@pytest.mark.parametrize("frontend", [False, True])
+def test_report_operations_stream_while_resume_is_blocked(tmp_path, monkeypatch, frontend):
+    from maf_due_diligence_agent.infrastructure.agent_framework import factory
+    from maf_due_diligence_agent.presentation.protocols.ag_ui import StudyAGUIAgent
+
+    monkeypatch.setattr(factory, "OpenAIChatClient", lambda **kwargs: DiligenceTestClient())
+    app = create_app(_settings(tmp_path))
+    service = app.state.report_service
+    agent = StudyAGUIAgent(app.state.agent, service)
+
+    async def check():
+        with execution_scope(ExecutionIdentity("https://issuer.example.test", "analyst-1")):
+            dossier = await service.initialize_dossier("Synthetic study")
+            await service.write_report(dossier.dossier_id, "deliverables/notes.md", "Recheck")
+            body = {
+                "thread_id": "live",
+                "run_id": "first",
+                "state": {},
+                "tools": [],
+                "context": [],
+                "forwarded_props": {},
+                "messages": [
+                    {"id": "user", "role": "user", "content": "/resume " + dossier.dossier_id}
+                ],
+            }
+            if frontend:
+                body.update(_frontend())
+                body["messages"] = [{"id": "user", "role": "user", "content": "Étudier Acme"}]
+                first = [e.model_dump(mode="json", by_alias=True) async for e in agent.run(body)]
+                body.update(messages=_answer(first, 1), run_id="list")
+                listing = [e.model_dump(mode="json", by_alias=True) async for e in agent.run(body)]
+                body.update(messages=_answer(listing), run_id="resume")
+
+            listed, read = asyncio.Event(), asyncio.Event()
+            list_release, read_release = asyncio.Event(), asyncio.Event()
+            original_list, original_read = service.list_reports, service.read_report
+
+            async def slow_list(*args, **kwargs):
+                listed.set()
+                await list_release.wait()
+                return await original_list(*args, **kwargs)
+
+            async def slow_read(*args, **kwargs):
+                read.set()
+                await read_release.wait()
+                return await original_read(*args, **kwargs)
+
+            monkeypatch.setattr(service, "list_reports", slow_list)
+            monkeypatch.setattr(service, "read_report", slow_read)
+            source = agent.run(body)
+            events = []
+
+            async def next_event():
+                event = await asyncio.wait_for(anext(source), 5)
+                result = event.model_dump(mode="json", by_alias=True)
+                events.append(result)
+                return result
+
+            try:
+                assert (await next_event())["type"] == "RUN_STARTED"
+                for name, entered, release in [
+                    ("list_reports", listed, list_release),
+                    ("read_report", read, read_release),
+                ]:
+                    start = await next_event()
+                    assert start["type"] == "TOOL_CALL_START" and start["toolCallName"] == name
+                    assert (await next_event())["type"] == "TOOL_CALL_ARGS"
+                    assert (await next_event())["type"] == "TOOL_CALL_END"
+                    await asyncio.wait_for(entered.wait(), 5)
+                    pending = asyncio.create_task(next_event())
+                    await asyncio.sleep(0)
+                    assert not pending.done()
+                    assert not any(e["type"] == "RUN_FINISHED" for e in events)
+                    release.set()
+                    assert (await pending)["type"] == "TOOL_CALL_RESULT"
+                events.extend([e.model_dump(mode="json", by_alias=True) async for e in source])
+                assert events[-1]["type"] == "RUN_FINISHED"
+                assert "Resumed." in str(events)
+            finally:
+                list_release.set()
+                read_release.set()
+                await source.aclose()
+
+    asyncio.run(check())
+
+
+def test_model_tool_streams_before_its_execution_finishes(tmp_path, monkeypatch):
+    from maf_due_diligence_agent.infrastructure.agent_framework import factory
+    from maf_due_diligence_agent.presentation.protocols.ag_ui import StudyAGUIAgent
+
+    monkeypatch.setattr(factory, "OpenAIChatClient", lambda **kwargs: DiligenceTestClient())
+    app = create_app(_settings(tmp_path))
+    service = app.state.report_service
+    agent = StudyAGUIAgent(app.state.agent, service)
+
+    async def check():
+        entered, release = asyncio.Event(), asyncio.Event()
+        original = service.read_report
+
+        async def slow_read(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            return await original(*args, **kwargs)
+
+        monkeypatch.setattr(service, "read_report", slow_read)
+        with execution_scope(ExecutionIdentity("https://issuer.example.test", "analyst-1")):
+            source = agent.run(
+                {
+                    "thread_id": "model",
+                    "run_id": "r",
+                    "state": {},
+                    "tools": [],
+                    "context": [],
+                    "forwarded_props": {},
+                    "messages": [{"id": "u", "role": "user", "content": "/new Acme"}],
+                }
+            )
+            try:
+                while True:
+                    event = await asyncio.wait_for(anext(source), 5)
+                    if event.type == "TOOL_CALL_START" and event.tool_call_name == "read_report":
+                        break
+                    assert event.type != "RUN_FINISHED"
+                await asyncio.wait_for(entered.wait(), 5)
+                assert not release.is_set()
+                release.set()
+                events = [e.model_dump(mode="json", by_alias=True) async for e in source]
+                assert events[-1]["type"] == "RUN_FINISHED"
+                assert any(e["type"] == "TOOL_CALL_RESULT" for e in events)
+            finally:
+                release.set()
+                await source.aclose()
+
+    asyncio.run(check())
+
+
+def test_report_stream_cancellation_stops_the_pending_read(tmp_path, monkeypatch):
+    from maf_due_diligence_agent.infrastructure.agent_framework import factory
+    from maf_due_diligence_agent.presentation.protocols.ag_ui import StudyAGUIAgent
+
+    monkeypatch.setattr(factory, "OpenAIChatClient", lambda **kwargs: DiligenceTestClient())
+    app = create_app(_settings(tmp_path))
+    service = app.state.report_service
+    agent = StudyAGUIAgent(app.state.agent, service)
+
+    async def check():
+        entered, cancelled = asyncio.Event(), asyncio.Event()
+
+        async def slow_listing(*args, **kwargs):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        monkeypatch.setattr(service, "list_dossiers", slow_listing)
+        with execution_scope(ExecutionIdentity("https://issuer.example.test", "analyst-1")):
+            source = agent.run(
+                {
+                    "thread_id": "cancel",
+                    "run_id": "r",
+                    "state": {},
+                    "tools": [],
+                    "context": [],
+                    "forwarded_props": {},
+                    "messages": [{"id": "u", "role": "user", "content": "/list"}],
+                }
+            )
+            assert (await anext(source)).type == "RUN_STARTED"
+            assert (await asyncio.wait_for(anext(source), 5)).tool_call_name == "list_dossiers"
+            await asyncio.wait_for(entered.wait(), 5)
+            await asyncio.wait_for(source.aclose(), 5)
+            assert cancelled.is_set()
+
+    asyncio.run(check())
 
 
 def test_text_mode_preserves_model_tool_details(interactive_agent):
@@ -412,7 +595,7 @@ process.stdout.write(JSON.stringify(result));
     frontend["context"][0]["value"] = locale
     run, _, _ = interactive_agent
     events = run(frontend=frontend)
-    ask = json.loads(next(e["delta"] for e in events if e["type"] == "TOOL_CALL_ARGS"))
+    ask = json.loads(_answer(events)[1]["toolCalls"][0]["function"]["arguments"])
     assert contract("ask", ask)["ok"]
     expected = "Nouvelle étude" if locale == "fr-FR" else "New study"
     assert ask["questions"][0]["options"][0]["label"] == expected
@@ -505,7 +688,9 @@ def test_frontend_model_tool_roundtrip(interactive_agent, monkeypatch, unsafe):
             assert rendered not in str(events)
             return
         assert events[-1]["type"] == "RUN_FINISHED", events
-        start = next(e for e in events if e["type"] == "TOOL_CALL_START")
+        start = next(
+            e for e in events if e["type"] == "TOOL_CALL_START" and e["toolCallName"] == name
+        )
         assert start["toolCallName"] == name
         args = "".join(e["delta"] for e in events if e["type"] == "TOOL_CALL_ARGS")
         assert not any(e["type"] == "TEXT_MESSAGE_CONTENT" for e in events)
@@ -538,6 +723,7 @@ def test_frontend_model_tool_roundtrip(interactive_agent, monkeypatch, unsafe):
 
 
 def _interrupt(events):
+    events = [event for event in events if not event["type"].startswith("TOOL_CALL_")]
     assert [event["type"] for event in events] == [
         "RUN_STARTED",
         "STATE_SNAPSHOT",

@@ -1,8 +1,9 @@
 """Structured study selection for AG-UI frontend tools and legacy interrupts."""
 
+import asyncio
 import json
 from collections.abc import AsyncGenerator, Mapping
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from threading import Lock
@@ -20,6 +21,7 @@ from ag_ui.core import (
     StateSnapshotEvent,
     ToolCallArgsEvent,
     ToolCallEndEvent,
+    ToolCallResultEvent,
     ToolCallStartEvent,
 )
 from agent_framework import Agent
@@ -28,6 +30,11 @@ from agent_framework_ag_ui import AgentFrameworkAgent
 from ...application.service import ReportService
 from ...domain.errors import DomainError
 from ...domain.execution import current_execution_identity
+from ...infrastructure.agent_framework.report_progress import (
+    ReportProgress,
+    observe_reports,
+    report_operation,
+)
 from ...infrastructure.agent_framework.study_workflow import interactive_study
 from .frontend_tools import ASK, RENDER, FrontendTools, checked_events
 
@@ -149,7 +156,13 @@ async def _prompt(
     rows = []
     next_cursor = ""
     if cursors:
-        listing = await service.list_dossiers(limit=4 if form else 50, cursor=cursors[-1])
+        limit, cursor = 4 if form else 50, cursors[-1]
+        listing = await report_operation(
+            "list_dossiers",
+            {"limit": limit, "cursor": cursor},
+            lambda: service.list_dossiers(limit=limit, cursor=cursor),
+            lambda result: result.as_dict(),
+        )
         for index, dossier in enumerate(listing.dossiers, 1):
             rows.append(
                 {
@@ -239,6 +252,75 @@ class StudyAGUIAgent(AgentFrameworkAgent):
         *,
         function_invocation_kwargs: Mapping[str, Any] | None = None,
     ) -> AsyncGenerator[BaseEvent, None]:
+        thread = input_data.get("thread_id")
+        run_id = input_data.get("run_id") or str(uuid4())
+        queue: asyncio.Queue[BaseEvent | None] = asyncio.Queue(maxsize=64)
+
+        async def observe(progress: ReportProgress) -> None:
+            if progress.result is None:
+                await queue.put(
+                    ToolCallStartEvent(
+                        tool_call_id=progress.call_id,
+                        tool_call_name=progress.name,
+                    )
+                )
+                await queue.put(
+                    ToolCallArgsEvent(
+                        tool_call_id=progress.call_id,
+                        delta=json.dumps(dict(progress.arguments)),
+                    )
+                )
+                await queue.put(ToolCallEndEvent(tool_call_id=progress.call_id))
+            else:
+                await queue.put(
+                    ToolCallResultEvent(
+                        tool_call_id=progress.call_id,
+                        message_id=str(uuid4()),
+                        content=json.dumps(dict(progress.result)),
+                    )
+                )
+
+        async def produce() -> None:
+            with observe_reports(observe):
+                source = self._run(
+                    dict(input_data, run_id=run_id),
+                    function_invocation_kwargs=function_invocation_kwargs,
+                )
+                try:
+                    async with aclosing(source):
+                        async for event in source:
+                            if not isinstance(event, RunStartedEvent):
+                                await queue.put(event)
+                except Exception:
+                    await queue.put(
+                        RunErrorEvent(
+                            message="Agent run failed.",
+                            code="AGENT_RUN_FAILED",
+                        )
+                    )
+                await queue.put(None)
+
+        if not thread:
+            yield RunErrorEvent(message="Conversation manquante.", code="INVALID_STUDY_RESUME")
+            return
+        task = asyncio.create_task(produce())
+        try:
+            yield RunStartedEvent(thread_id=thread, run_id=run_id)
+            while (event := await queue.get()) is not None:
+                yield event
+                if isinstance(event, RunErrorEvent):
+                    return
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+    async def _run(
+        self,
+        input_data: dict[str, Any],
+        *,
+        function_invocation_kwargs: Mapping[str, Any] | None = None,
+    ) -> AsyncGenerator[BaseEvent, None]:
         frontend = FrontendTools.negotiate(input_data)
         input_data = dict(
             input_data,
@@ -266,7 +348,7 @@ class StudyAGUIAgent(AgentFrameworkAgent):
         interactive = ASK in frontend.names or _supports_input(input_data.get("forwarded_props"))
         instructions = frontend.instructions()
         if not study_resume and (entries or not thread or (not interactive and not instructions)):
-            with interactive_study(prompt_enabled=False, trace_reports=True):
+            with interactive_study(prompt_enabled=False):
                 source = super().run(
                     input_data, function_invocation_kwargs=function_invocation_kwargs
                 )
@@ -317,7 +399,6 @@ class StudyAGUIAgent(AgentFrameworkAgent):
                 instructions=instructions,
                 frontend_answer=tool_reply,
                 prompt_enabled=interactive,
-                trace_reports=not interactive,
             ) as interaction:
                 source = super().run(
                     input_data, function_invocation_kwargs=function_invocation_kwargs

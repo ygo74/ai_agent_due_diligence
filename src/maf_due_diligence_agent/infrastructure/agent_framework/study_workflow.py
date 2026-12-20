@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Final, Literal
 from uuid import uuid4
 
@@ -30,6 +30,7 @@ from ...application.study_workflow import (
     StudyWorkflowGuard,
 )
 from ...domain.execution import try_current_execution_identity
+from .report_progress import report_operation
 
 _EXISTING_REPORTS_BUDGET_BYTES: Final[int] = 2_000_000
 _ACTIVE_WORKFLOW: ContextVar[_ActiveWorkflow | None] = ContextVar(
@@ -51,8 +52,6 @@ class StudyInteraction:
     instructions: str = ""
     frontend_answer: bool = False
     prompt_enabled: bool = True
-    trace_reports: bool = False
-    report_updates: list[AgentResponseUpdate] = field(default_factory=list)
 
 
 _INTERACTION: ContextVar[StudyInteraction | None] = ContextVar("study_interaction", default=None)
@@ -71,43 +70,17 @@ def interactive_study(
     instructions: str = "",
     frontend_answer: bool = False,
     prompt_enabled: bool = True,
-    trace_reports: bool = False,
 ):
     interaction = StudyInteraction(
         instructions=instructions,
         frontend_answer=frontend_answer,
         prompt_enabled=prompt_enabled,
-        trace_reports=trace_reports,
     )
     token = _INTERACTION.set(interaction)
     try:
         yield interaction
     finally:
         _INTERACTION.reset(token)
-
-
-def _record_report_call(
-    name: str, arguments: Mapping[str, object], result: Mapping[str, object]
-) -> None:
-    interaction = _INTERACTION.get()
-    if interaction is None or not interaction.trace_reports:
-        return
-    # These are completed server operations, scoped to this authenticated run.
-    call_id = f"study_read_{uuid4()}"
-    interaction.report_updates.extend(
-        [
-            AgentResponseUpdate(
-                role="assistant",
-                message_id=str(uuid4()),
-                contents=[Content.from_function_call(call_id, name, arguments=dict(arguments))],
-            ),
-            AgentResponseUpdate(
-                role="tool",
-                message_id=str(uuid4()),
-                contents=[Content.from_function_result(call_id, result=dict(result))],
-            ),
-        ]
-    )
 
 
 def require_workflow(*, require_study_choice: bool) -> _ActiveWorkflow | None:
@@ -179,8 +152,12 @@ class StudyWorkflowMiddleware(AgentMiddleware):
         seen_cursors: set[str] = set()
         total_bytes = 0
         while True:
-            listing = await self._report_service.list_dossiers(cursor=cursor)
-            _record_report_call("list_dossiers", {"cursor": cursor}, listing.as_dict())
+            listing = await report_operation(
+                "list_dossiers",
+                {"cursor": cursor},
+                lambda cursor=cursor: self._report_service.list_dossiers(cursor=cursor),
+                lambda result: result.as_dict(),
+            )
             for dossier in listing.dossiers:
                 label = re.sub(r"([\\`*_{}\[\]()<>#!|])", r"\\\1", listing.display_label(dossier))
                 label = " ".join(label.splitlines())
@@ -208,8 +185,12 @@ class StudyWorkflowMiddleware(AgentMiddleware):
                 "but no service is configured."
             )
         try:
-            listing = await self._report_service.list_reports(dossier_id)
-            _record_report_call("list_reports", {"dossier_id": dossier_id}, listing.as_dict())
+            listing = await report_operation(
+                "list_reports",
+                {"dossier_id": dossier_id},
+                lambda: self._report_service.list_reports(dossier_id),
+                lambda result: result.as_dict(),
+            )
         except Exception as exc:  # noqa: BLE001
             raise MiddlewareFailure(
                 f"Failed to reread existing reports: list_reports({dossier_id}) failed."
@@ -222,11 +203,11 @@ class StudyWorkflowMiddleware(AgentMiddleware):
         read_reports: list[tuple[str, str]] = []
         for path in paths:
             try:
-                report = await self._report_service.read_report(dossier_id, path)
-                _record_report_call(
+                report = await report_operation(
                     "read_report",
                     {"dossier_id": dossier_id, "relative_path": path},
-                    report.as_dict(),
+                    lambda path=path: self._report_service.read_report(dossier_id, path),
+                    lambda result: result.as_dict(),
                 )
             except Exception as exc:  # noqa: BLE001
                 raise MiddlewareFailure(
@@ -287,9 +268,6 @@ class StudyWorkflowMiddleware(AgentMiddleware):
             async def updates():
                 token = _ACTIVE_WORKFLOW.set(_ActiveWorkflow(self._guard, session_key))
                 try:
-                    if interaction is not None:
-                        for update in interaction.report_updates:
-                            yield update
                     yield AgentResponseUpdate(
                         role="assistant",
                         message_id=response_id,
@@ -330,9 +308,6 @@ class StudyWorkflowMiddleware(AgentMiddleware):
             stream_token = _ACTIVE_WORKFLOW.set(_ActiveWorkflow(self._guard, session_key))
             try:
                 async with source:
-                    if interaction is not None:
-                        for update in interaction.report_updates:
-                            yield update
                     async for update in source:
                         yield update
             finally:

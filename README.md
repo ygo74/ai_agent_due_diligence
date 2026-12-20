@@ -75,7 +75,7 @@ Le choix initial propose **Nouvelle étude** et **Reprendre une étude**. La rep
 
 La capacité `frontendTools` contrôle les formulaires et sorties structurées ; elle n'est pas nécessaire pour voir les appels d'outils ordinaires. Après `/new`, les appels du modèle sont transmis avec leurs arguments et résultats par l'adaptateur MAF, même avec `tools: []` et `context: []`.
 
-Le choix initial et `/list` sont gérés par le serveur sans appel au modèle. En mode texte AG-UI, les consultations réellement terminées pour `/list` et `/resume <id>` sont aussi transmises comme `TOOL_CALL_*` : `list_dossiers`, puis `list_reports` et `read_report` pour la reprise. Leurs détails apparaissent après les consultations et avant la réponse textuelle ou les appels du modèle. Il s'agit des opérations de reporting du serveur ; les appels MCP Confluence internes ne sont pas détaillés séparément. La question initiale n'émet aucun outil puisqu'elle n'effectue aucune consultation. Les autres protocoles et le mode formulaire gardent leur comportement. L'avancement textuel Responses ci-dessous ne s'applique pas à AG-UI.
+Le choix initial et `/list` sont gérés par le serveur sans appel au modèle. Les consultations de `/list` et `/resume <id>`, y compris après une réponse au formulaire, sont transmises en direct comme `TOOL_CALL_*` : `list_dossiers`, puis `list_reports` et `read_report` pour la reprise. Le nom et les arguments sont émis avant d'attendre l'opération ; son résultat est émis à la fin. `TOOL_CALL_END` ferme les arguments, pas l'exécution. Le flux démarre immédiatement, reste borné et annule le travail en attente quand le lecteur se ferme. Il s'agit des opérations de reporting du serveur ; les appels MCP Confluence internes ne sont pas détaillés séparément. La question initiale n'émet aucun outil puisqu'elle n'effectue aucune consultation. Les autres protocoles gardent leur comportement. L'avancement textuel Responses ci-dessous ne s'applique pas à AG-UI.
 
 Le test croisé utilise les véritables outils et validateurs du checkout LibreChat, sans recopier leurs schémas dans l'agent :
 
@@ -83,7 +83,7 @@ Le test croisé utilise les véritables outils et validateurs du checkout LibreC
 LIBRECHAT_ROOT=/data/repos/LibreChat .venv/bin/python -m pytest tests/test_protocol_execution.py
 ```
 
-Il vérifie le formulaire FR/EN, la réponse en historique et la poursuite via le serveur HTTP AG-UI avec un modèle local de test. Ce contrôle ne remplace pas un essai du navigateur déployé avec le modèle réel et Confluence.
+Il vérifie le formulaire FR/EN, la réponse en historique et la poursuite via le serveur HTTP AG-UI avec un modèle local de test. Des lectures bloquées volontairement vérifient aussi que leur démarrage et leurs arguments arrivent avant leur résultat, en texte et après formulaire ; un autre test vérifie le démarrage d'un outil du modèle avant la fin de son exécution. Ce contrôle ne remplace pas un essai du navigateur déployé avec le modèle réel et Confluence.
 
 Dans les deux modes interactifs, les demandes de sélection en attente sont à usage unique et expirent après 15 minutes au plus (LibreChat peut expirer plus tôt). Elles restent en mémoire dans le processus de l'agent : utiliser un seul worker ou une affinité de session ; après redémarrage, relancer la demande. Un nouveau message sur le même fil remplace la demande en attente.
 
